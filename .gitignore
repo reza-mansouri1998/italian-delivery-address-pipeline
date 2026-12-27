@@ -1,0 +1,48 @@
+# Python
+__pycache__/
+*.py[cod]
+
+# Virtual environments
+venv/
+.venv/
+
+# Build and packaging
+*.egg-info/
+build/
+dist/
+
+# Testing and linting
+.pytest_cache/
+.ruff_cache/
+.coverage
+
+# IDE settings
+.vscode/
+.idea/
+
+# Environment variables and credentials
+.env
+.env.*
+*.pem
+*.key
+
+# Logs
+*.log
+logs/
+
+# Local Spark files
+spark-warehouse/
+metastore_db/
+
+# Full datasets and archives
+*.parquet
+*.csv
+*.zip
+/data/*
+!/data/README.md
+!/data/sample/
+/data/sample/*
+!/data/sample/addresses.parquet
+!/data/sample/locations_20261201.parquet
+!/data/sample/locations_20261224.parquet
+!/data/sample/input_manifest.json

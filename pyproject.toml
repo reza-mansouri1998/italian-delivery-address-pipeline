@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "italian-delivery-address-pipeline"
+version = "0.1.0"
+description = "A lakehouse pipeline for Italian delivery address reconciliation."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+authors = [{ name = "Reza Mansouri" }]
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+    "ruff==0.17.8",
+    "sqlfluff==4.6.1",
+]
+
+spark = [
+    "pyspark==4.0.4",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.sqlfluff.core]
+dialect = "databricks"
