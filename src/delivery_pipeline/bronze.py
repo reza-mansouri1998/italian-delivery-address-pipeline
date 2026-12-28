@@ -1,12 +1,17 @@
 """Bronze ingestion layer."""
 
+import argparse
 import sys
 from pathlib import Path
 
 
 def main() -> None:
-    src_dir = Path(__file__).resolve().parents[1]
-    project_root = src_dir.parent
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--project-root", required=True)
+    args = parser.parse_args()
+
+    project_root = Path(args.project_root)
+    src_dir = project_root / "src"
 
     sys.path.insert(0, str(src_dir))
 
