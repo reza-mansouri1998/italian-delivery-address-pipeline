@@ -1,10 +1,22 @@
 """Gold address reconciliation layer."""
 
+import argparse
+from pathlib import Path
+
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
 PHARMACIES_TABLE = "italian_delivery.silver.pharmacies"
 ADDRESSES_TABLE = "italian_delivery.silver.addresses"
+
+GOLD_SCHEMA = [
+    ("pharmacy_id", "string"),
+    ("municipality_code", "string"),
+    ("source_address", "string"),
+    ("candidate_count", "bigint"),
+    ("resolution", "string"),
+    ("access_id", "bigint"),
+]
 
 MATCH_KEYS = [
     "municipality_code",
@@ -97,8 +109,67 @@ def classify_delivery_sites(
     )
 
 
+def validate_gold_candidates(
+    spark: SparkSession,
+    pharmacies: DataFrame,
+    result: DataFrame,
+    project_root: Path,
+) -> None:
+    """Stop publication when the output violates the data contract."""
+
+    if result.dtypes != GOLD_SCHEMA:
+        raise ValueError(f"Unexpected Gold schema: {result.dtypes}")
+
+    pharmacies.select(
+        "pharmacy_id",
+        "pre_match_status",
+    ).createOrReplaceTempView("selected_pharmacies")
+
+    result.createOrReplaceTempView("gold_candidates")
+
+    checks_path = project_root / "sql" / "quality_checks.sql"
+    checks_sql = checks_path.read_text(encoding="utf-8")
+
+    metrics = spark.sql(checks_sql).first()
+
+    if metrics is None:
+        raise ValueError("Gold quality checks returned no result.")
+
+    values = metrics.asDict()
+    selected_rows = values.pop("selected_rows")
+    candidate_rows = values.pop("candidate_rows")
+
+    print("\n--- MANDATORY GOLD QUALITY CHECKS ---")
+    print(f"Selected pharmacy rows: {selected_rows:,}")
+    print(f"Gold candidate rows: {candidate_rows:,}")
+
+    row_count_ok = selected_rows > 0 and candidate_rows == selected_rows
+    failures = []
+
+    for check_name, violations in values.items():
+        status = "PASS" if violations == 0 else "FAIL"
+        print(f"{status}: {check_name} = {violations}")
+
+        if violations != 0:
+            failures.append(check_name)
+
+    if not row_count_ok:
+        failures.append("nonempty_and_equal_row_counts")
+
+    if failures:
+        raise ValueError("Gold quality checks failed: " + ", ".join(failures))
+
+    print("All mandatory Gold quality checks passed.")
+
+
 def main() -> None:
     """Execute the Gold matching preview without publishing a table."""
+
+    parser = argparse.ArgumentParser(
+        description="Preview and validate Gold reconciliation results."
+    )
+    parser.add_argument("--project-root", required=True, type=Path)
+    args = parser.parse_args()
 
     print("Starting Gold address reconciliation preview.")
 
@@ -122,6 +193,8 @@ def main() -> None:
     candidates.explain(mode="formatted")
 
     result = classify_delivery_sites(pharmacies, candidates)
+
+    validate_gold_candidates(spark, pharmacies, result, args.project_root)
 
     print("\n--- GOLD RESOLUTION COUNTS ---")
     result.groupBy("resolution").count().orderBy("resolution").show(truncate=False)
