@@ -1,18 +1,13 @@
 """Silver transformation layer."""
 
+import argparse
+import sys
 from datetime import date
+from pathlib import Path
 
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
-# Configuration
-ADDRESSES_TABLE = "italian_delivery.bronze.addresses_raw"
-PHARMACIES_TABLE = "italian_delivery.bronze.pharmacies_raw"
-
-SILVER_ADDRESSES_TABLE = "italian_delivery.silver.addresses"
-SILVER_PHARMACIES_TABLE = "italian_delivery.silver.pharmacies"
-
-CUTOFF_DATE = date(2026, 12, 24)
 DATE_FORMAT = "dd/MM/yyyy"
 
 ADDRESS_PATTERN = r"^([^,]+), *([0-9]+) *(?:/? *([A-Z]))?$"
@@ -218,113 +213,146 @@ def write_silver_table(
     df: DataFrame,
     table_name: str,
     expected_rows: int,
+    batch_id: str,
+    reference_batch_id: str,
+    migrate_legacy: bool,
 ) -> None:
-    """Write and validate a Silver Delta table."""
-
-    if expected_rows == 0:
-        raise ValueError(f"Cannot write empty table: {table_name}")
-
-    # Prevent unexpected schema changes on subsequent runs.
+    """Publish the selected Silver snapshot with its upstream identity."""
+    overwrite_schema = False
     if spark.catalog.tableExists(table_name):
         existing_schema = spark.table(table_name).dtypes
-
         if existing_schema != df.dtypes:
-            raise ValueError(f"Schema mismatch: {table_name}")
-
+            if not migrate_legacy or existing_schema != df.dtypes[:-2]:
+                raise ValueError(f"Schema mismatch: {table_name}; check migration parameters")
+            overwrite_schema = True
+    if expected_rows <= 0:
+        raise ValueError(f"Cannot write empty table: {table_name}")
     print(f"\nWriting Delta table: {table_name}")
+    writer = df.write.format("delta").mode("overwrite")
+    if overwrite_schema:
+        writer = writer.option("overwriteSchema", True)
+    writer.saveAsTable(table_name)
+    saved = spark.table(table_name)
+    invalid = ~F.col("_batch_id").eqNullSafe(F.lit(batch_id)) | ~F.col(
+        "_reference_batch_id"
+    ).eqNullSafe(F.lit(reference_batch_id))
+    metrics = saved.agg(
+        F.count("*").alias("rows"),
+        F.count(F.when(invalid, 1)).alias("invalid_metadata"),
+    ).first()
+    if (
+        saved.dtypes != df.dtypes
+        or metrics is None
+        or metrics.rows != expected_rows
+        or metrics.invalid_metadata
+    ):
+        raise ValueError(f"Silver publication validation failed: {table_name}")
+    print(f"PASS: {table_name} | Rows: {metrics.rows:,} | Columns: {len(df.columns)}")
 
-    df.write.format("delta").mode("overwrite").saveAsTable(table_name)
 
-    actual_rows = spark.table(table_name).count()
-
-    if actual_rows != expected_rows:
-        raise ValueError(
-            f"Row count mismatch for {table_name}: expected {expected_rows}, found {actual_rows}"
-        )
-
-    print(f"PASS: {table_name}")
-    print(f"Rows: {actual_rows:,}")
-    print(f"Columns: {len(df.columns)}")
+def require_count(actual: int, expected: int, label: str) -> None:
+    if actual != expected:
+        raise ValueError(f"{label}: expected {expected:,}, got {actual:,}")
+    print(f"PASS: {label}: {actual:,}")
 
 
 def main() -> None:
-    """Execute Silver transformations and write Delta tables."""
+    """Process only the verified batches selected by the trusted manifest."""
+    parser = argparse.ArgumentParser(description="Prepare a verified Silver snapshot.")
+    parser.add_argument("--project-root", required=True, type=Path)
+    parser.add_argument("--snapshot-cutoff")
+    parser.add_argument("--mode", choices=["full"], default="full")
+    parser.add_argument("--migrate-legacy", action="store_true")
+    args = parser.parse_args()
 
-    print("Starting Silver transformation.")
-    print(f"Snapshot cutoff: {CUTOFF_DATE}")
+    sys.path.insert(0, str(args.project_root / "src"))
+    from delivery_pipeline.bronze import (
+        ADDRESS_COLUMNS,
+        PHARMACY_COLUMNS,
+        read_verified_batch,
+    )
+    from delivery_pipeline.config import DEFAULT_CUTOFF, load_config
 
+    config = load_config(args.project_root, args.snapshot_cutoff or DEFAULT_CUTOFF, args.mode)
     spark = SparkSession.builder.getOrCreate()
+    cutoff = config.pharmacies.source_date
+    pharmacy_batch = config.pharmacies.batch_id
+    reference_batch = config.reference.batch_id
+    print(f"Starting Silver transformation. Snapshot cutoff: {cutoff}")
+    print(f"Pharmacy batch: {pharmacy_batch}")
+    print(f"Reference batch: {reference_batch}")
 
-    # Read Bronze tables.
-    pharmacies = spark.table(PHARMACIES_TABLE)
-    addresses = spark.table(ADDRESSES_TABLE)
+    # Reject missing/incomplete source batches even when running Silver alone.
+    pharmacies = read_verified_batch(
+        spark, config.bronze_pharmacies, config.pharmacies, PHARMACY_COLUMNS
+    )
+    addresses = read_verified_batch(
+        spark, config.bronze_addresses, config.reference, ADDRESS_COLUMNS
+    )
 
     print("\n--- PHARMACY TRANSFORMATION ---")
-    print(f"Bronze pharmacy records: {pharmacies.count():,}")
-
-    selected = select_valid_pharmacies(
-        pharmacies,
-        CUTOFF_DATE,
+    selected = select_valid_pharmacies(pharmacies, cutoff)
+    if config.pharmacies.expected_selected_rows is None:
+        raise ValueError("Missing selected pharmacy row expectation")
+    require_count(
+        selected.count(), config.pharmacies.expected_selected_rows, "Valid pharmacy records"
     )
-
-    selected_count = selected.count()
-
-    print(f"Valid pharmacy records: {selected_count:,}")
-
-    prepared_pharmacies = prepare_pharmacies(selected)
-
-    prepared_pharmacies = prepared_pharmacies.withColumn(
-        "snapshot_cutoff",
-        F.lit(CUTOFF_DATE),
+    prepared_pharmacies = (
+        prepare_pharmacies(selected)
+        .withColumn("snapshot_cutoff", F.lit(cutoff))
+        .withColumn("_batch_id", F.lit(pharmacy_batch))
+        .withColumn("_reference_batch_id", F.lit(reference_batch))
     )
-
-    pharmacy_count = prepared_pharmacies.count()
-
-    print(f"Prepared pharmacy records: {pharmacy_count:,}")
-
+    require_count(
+        prepared_pharmacies.count(),
+        config.pharmacies.expected_prepared_rows,
+        "Prepared pharmacy records",
+    )
     prepared_pharmacies.groupBy("pre_match_status").count().orderBy("pre_match_status").show(
         truncate=False
     )
-
     print("\n--- CONFLICTING RECORDS ---")
-
     prepared_pharmacies.filter(F.col("pre_match_status") == "SOURCE_CONFLICT").show(truncate=False)
 
-    # Prepare the national address reference.
     print("\n--- NATIONAL ADDRESS TRANSFORMATION ---")
-    print(f"Bronze address records: {addresses.count():,}")
-
-    prepared_addresses = prepare_addresses(addresses)
-
-    address_count = prepared_addresses.count()
-
-    print(f"Eligible address records: {address_count:,}")
-
-    missing_access_ids = prepared_addresses.filter(F.col("access_id").isNull()).count()
-
-    print(f"Missing reference access IDs: {missing_access_ids:,}")
-
-    # Validate that both outputs contain records before writing.
-    if pharmacy_count == 0 or address_count == 0:
-        raise ValueError("Silver preparation produced an empty dataset.")
-
-    # Publish both Silver tables.
-    print("\n--- SILVER DELTA TABLES ---")
-
-    write_silver_table(
-        spark,
-        prepared_addresses,
-        SILVER_ADDRESSES_TABLE,
-        address_count,
+    prepared_addresses = (
+        prepare_addresses(addresses)
+        .withColumn("_batch_id", F.lit(reference_batch))
+        .withColumn("_reference_batch_id", F.lit(reference_batch))
     )
-
-    write_silver_table(
-        spark,
-        prepared_pharmacies,
-        SILVER_PHARMACIES_TABLE,
-        pharmacy_count,
+    require_count(
+        prepared_addresses.count(),
+        config.reference.expected_prepared_rows,
+        "Eligible reference records",
     )
+    missing = prepared_addresses.filter(F.col("access_id").isNull()).count()
+    print(f"Missing reference access IDs: {missing:,}")
+    if missing:
+        raise ValueError("Missing access identifiers in the eligible reference")
 
+    # Validate both destination schemas before writing either one.
+    outputs = [
+        (
+            prepared_addresses,
+            config.silver_addresses,
+            config.reference.expected_prepared_rows,
+            reference_batch,
+        ),
+        (
+            prepared_pharmacies,
+            config.silver_pharmacies,
+            config.pharmacies.expected_prepared_rows,
+            pharmacy_batch,
+        ),
+    ]
+    for df, table, _, _ in outputs:
+        if spark.catalog.tableExists(table):
+            existing = spark.table(table).dtypes
+            if existing != df.dtypes and (not args.migrate_legacy or existing != df.dtypes[:-2]):
+                raise ValueError(f"Unexpected Silver schema: {table}")
+
+    for df, table, expected, batch in outputs:
+        write_silver_table(spark, df, table, expected, batch, reference_batch, args.migrate_legacy)
     print("\nSilver transformation completed successfully.")
 
 

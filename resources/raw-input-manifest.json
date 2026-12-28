@@ -1,15 +1,23 @@
 {
-  "landing_path": "/Volumes/italian_delivery/bronze/landing/raw/full",
-  "files": {
-    "indirizzarioItalia.zip": {
-      "size_bytes": 336696235,
-      "sha256": "31fa1fb59e0942b99377b140c573f2c0424e4a47a80d50984656b624302d9f54",
-      "expected_rows": 27427853
-    },
-    "FRM_FARMA_5_20261228.csv": {
+  "mode": "full",
+  "reference": {
+    "filename": "indirizzarioItalia.zip",
+    "source_date": "2026-12-01",
+    "size_bytes": 336696235,
+    "sha256": "31fa1fb59e0942b99377b140c573f2c0424e4a47a80d50984656b624302d9f54",
+    "expected_rows": 27427853,
+    "archive_member": "INDIR_ITA_20261201.csv",
+    "uncompressed_bytes": 2208112426,
+    "expected_prepared_rows": 26449399
+  },
+  "snapshots": {
+    "2026-12-24": {
+      "filename": "FRM_FARMA_5_20261228.csv",
       "size_bytes": 11121463,
       "sha256": "6f81cd1c69b00b34350e675397bbfcfc3102d476b85be0d66dd6396ac0092913",
-      "expected_rows": 59472
+      "expected_rows": 59472,
+      "expected_selected_rows": 20784,
+      "expected_prepared_rows": 20783
     }
   }
 }

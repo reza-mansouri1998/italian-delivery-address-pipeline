@@ -1,31 +1,33 @@
 """Bronze ingestion layer."""
 
+from __future__ import annotations
+
 import argparse
 import csv
 import gzip
 import hashlib
-import json
 import shutil
+import sys
 import tempfile
 import zipfile
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import functions as F
 from pyspark.sql.types import StringType, StructField, StructType
 
-# Configuration
+if TYPE_CHECKING:
+    from delivery_pipeline.config import Source
 
-STAGING_PATH = Path("/Volumes/italian_delivery/bronze/staging/full")
-
-ADDRESSES_TABLE = "italian_delivery.bronze.addresses_raw"
-PHARMACIES_TABLE = "italian_delivery.bronze.pharmacies_raw"
-
-ADDRESS_ARCHIVE = "indirizzarioItalia.zip"
-ADDRESS_CSV = "INDIR_ITA_20261201.csv"
-PHARMACY_CSV = "FRM_FARMA_5_20261228.csv"
-
-EXPECTED_ARCHIVE_CONTENT_SIZE = 2_208_112_426
 CHUNK_SIZE = 8 * 1024 * 1024
+METADATA_SCHEMA = [
+    ("_batch_id", "string"),
+    ("_source_file", "string"),
+    ("_source_sha256", "string"),
+    ("_source_date", "date"),
+    ("_ingested_at", "timestamp"),
+]
 
 
 # Original address dataset columns
@@ -80,18 +82,7 @@ PHARMACY_COLUMNS = [
 ]
 
 
-def load_manifest(project_root: Path) -> dict:
-    """Load the original dataset manifest."""
-
-    manifest_path = project_root / "resources" / "raw-input-manifest.json"
-
-    if not manifest_path.is_file():
-        raise FileNotFoundError(f"Missing manifest: {manifest_path}")
-
-    return json.loads(manifest_path.read_text(encoding="utf-8"))
-
-
-def validate_file(path: Path, metadata: dict) -> None:
+def validate_file(path: Path, source: Source) -> None:
     """Validate file existence, size and SHA-256 hash."""
 
     if not path.is_file():
@@ -99,13 +90,13 @@ def validate_file(path: Path, metadata: dict) -> None:
 
     actual_size = path.stat().st_size
 
-    if actual_size != metadata["size_bytes"]:
+    if actual_size != source.size_bytes:
         raise ValueError(f"File size mismatch: {path.name}")
 
     with path.open("rb") as file:
         actual_hash = hashlib.file_digest(file, "sha256").hexdigest()
 
-    if actual_hash != metadata["sha256"]:
+    if actual_hash != source.sha256:
         raise ValueError(f"SHA-256 mismatch: {path.name}")
 
     print(f"PASS: {path.name}")
@@ -116,6 +107,8 @@ def validate_file(path: Path, metadata: dict) -> None:
 def prepare_archive(
     zip_path: Path,
     output_path: Path,
+    archive_member: str,
+    expected_size: int,
 ) -> None:
     """Convert the ZIP member into Gzip using small chunks."""
 
@@ -134,14 +127,14 @@ def prepare_archive(
         with zipfile.ZipFile(zip_path, "r") as archive:
             members = [member.filename for member in archive.infolist() if not member.is_dir()]
 
-            if members != [ADDRESS_CSV]:
+            if members != [archive_member]:
                 raise ValueError(f"Unexpected archive contents: {members}")
 
-            if archive.getinfo(ADDRESS_CSV).file_size != EXPECTED_ARCHIVE_CONTENT_SIZE:
+            if archive.getinfo(archive_member).file_size != expected_size:
                 raise ValueError("Unexpected ZIP member size")
 
             with (
-                archive.open(ADDRESS_CSV) as source,
+                archive.open(archive_member) as source,
                 gzip.open(
                     temp_path,
                     "wb",
@@ -152,7 +145,7 @@ def prepare_archive(
                     target.write(chunk)
                     bytes_processed += len(chunk)
 
-        if bytes_processed != EXPECTED_ARCHIVE_CONTENT_SIZE:
+        if bytes_processed != expected_size:
             raise ValueError("Unexpected decompressed file size")
 
         with temp_path.open("rb") as source:
@@ -190,8 +183,8 @@ def create_schema(columns: list[str]) -> StructType:
 def validate_header(
     path: Path,
     expected_columns: list[str],
-) -> None:
-    """Validate original CSV column names and order."""
+) -> list[str]:
+    """Validate exact column membership and return the source column order."""
 
     opener = gzip.open if path.suffix == ".gz" else open
 
@@ -204,7 +197,7 @@ def validate_header(
         reader = csv.reader(file, delimiter=";")
         actual_columns = next(reader, [])
 
-    if actual_columns != expected_columns:
+    if len(actual_columns) != len(expected_columns) or set(actual_columns) != set(expected_columns):
         raise ValueError(
             f"Unexpected CSV header in {path.name}. "
             f"Expected: {expected_columns}. "
@@ -212,6 +205,7 @@ def validate_header(
         )
 
     print(f"PASS: Header validation for {path.name}")
+    return actual_columns
 
 
 def read_csv(
@@ -223,7 +217,7 @@ def read_csv(
 
     print(f"\nReading: {path}")
 
-    validate_header(path, columns)
+    actual_columns = validate_header(path, columns)
 
     dataframe = (
         spark.read.format("csv")
@@ -237,8 +231,9 @@ def read_csv(
         .option("nullValue", "")
         .option("ignoreLeadingWhiteSpace", False)
         .option("ignoreTrailingWhiteSpace", False)
-        .schema(create_schema(columns))
+        .schema(create_schema(actual_columns))
         .load(str(path))
+        .select(*columns)
     )
 
     dataframe.printSchema()
@@ -293,165 +288,174 @@ def validate_dataset(
     print(f"Columns: {len(dataframe.columns)}")
 
 
-def write_delta(
-    dataframe: DataFrame,
+def raw_schema(columns: list[str]) -> list[tuple[str, str]]:
+    return [(column, "string") for column in columns]
+
+
+def validate_batch(df: DataFrame, source: Source, columns: list[str]) -> None:
+    """Assert a complete batch with exact expected source metadata."""
+    if df.dtypes != raw_schema(columns) + METADATA_SCHEMA:
+        raise ValueError(f"Unexpected Bronze schema for {source.kind}: {df.dtypes}")
+    invalid = (
+        ~F.col("_batch_id").eqNullSafe(F.lit(source.batch_id))
+        | ~F.col("_source_file").eqNullSafe(F.lit(source.filename))
+        | ~F.col("_source_sha256").eqNullSafe(F.lit(source.sha256))
+        | ~F.col("_source_date").eqNullSafe(F.lit(source.source_date))
+        | F.col("_ingested_at").isNull()
+    )
+    metrics = df.agg(
+        F.count("*").alias("rows"),
+        F.count(F.when(invalid, 1)).alias("invalid_metadata"),
+    ).first()
+    if metrics is None or metrics.rows != source.expected_rows or metrics.invalid_metadata:
+        raise ValueError(f"Incomplete or invalid Bronze batch: {source.batch_id}; {metrics}")
+    print(f"PASS: {source.batch_id}: {metrics.rows:,} verified Bronze rows")
+
+
+def read_verified_batch(
+    spark: SparkSession, table_name: str, source: Source, columns: list[str]
+) -> DataFrame:
+    """Read only the requested batch, rejecting missing or partial inputs."""
+    table = spark.table(table_name)
+    if table.dtypes != raw_schema(columns) + METADATA_SCHEMA:
+        raise ValueError(f"Unexpected or legacy Bronze schema: {table_name}")
+    batch = table.filter(F.col("_batch_id") == source.batch_id)
+    validate_batch(batch, source, columns)
+    return batch
+
+
+def inspect_table(
+    spark: SparkSession,
     table_name: str,
+    source: Source,
+    columns: list[str],
+    migrate_legacy: bool,
+) -> str:
+    """Choose create, explicit legacy migration, append or skip."""
+    if not spark.catalog.tableExists(table_name):
+        return "create"
+    df = spark.table(table_name)
+    if df.dtypes == raw_schema(columns):
+        if not migrate_legacy:
+            raise ValueError(f"Legacy table {table_name}; explicit --migrate-legacy required")
+        validate_dataset(df, columns, source.expected_rows, table_name)
+        return "migrate"
+    if df.dtypes != raw_schema(columns) + METADATA_SCHEMA:
+        raise ValueError(f"Unexpected schema: {table_name}")
+    if df.filter(F.col("_batch_id") == source.batch_id).limit(1).count():
+        read_verified_batch(spark, table_name, source, columns)
+        return "skip"
+    # Never silently replace a different file for the same logical source date.
+    if df.filter(F.col("_source_date") == source.source_date).limit(1).count():
+        raise ValueError(f"A different batch already exists for {source.source_date}: {table_name}")
+    return "append"
+
+
+def add_metadata(df: DataFrame, source: Source) -> DataFrame:
+    return (
+        df.withColumn("_batch_id", F.lit(source.batch_id))
+        .withColumn("_source_file", F.lit(source.filename))
+        .withColumn("_source_sha256", F.lit(source.sha256))
+        .withColumn("_source_date", F.lit(source.source_date))
+        .withColumn("_ingested_at", F.current_timestamp().cast("timestamp"))
+    )
+
+
+def write_verified_batch(
+    spark: SparkSession,
+    df: DataFrame,
+    table_name: str,
+    source: Source,
+    columns: list[str],
+    action: str,
 ) -> None:
-    """Create or refresh a managed Bronze Delta table."""
+    """Write whole datasets atomically per Delta table; preserve other batches."""
+    if action == "skip":
+        return
+    writer = add_metadata(df, source).write.format("delta")
+    if action == "migrate":
+        # Only allowed for the exact old raw schema after explicit operator approval.
+        writer.mode("overwrite").option("overwriteSchema", True).saveAsTable(table_name)
+    elif action == "create":
+        writer.mode("errorifexists").saveAsTable(table_name)
+    elif action == "append":
+        writer.mode("append").saveAsTable(table_name)
+    else:
+        raise ValueError(f"Unexpected ingestion action: {action}")
+    read_verified_batch(spark, table_name, source, columns)
+    print(f"PASS: {action.upper()} {table_name}")
 
-    print(f"\nWriting Delta table: {table_name}")
 
-    (dataframe.write.format("delta").mode("overwrite").saveAsTable(table_name))
-
-    print(f"Delta table created or refreshed: {table_name}")
+def stage_source(
+    spark: SparkSession, source: Source, columns: list[str], landing: Path, staging: Path
+) -> DataFrame:
+    """Convert the verified raw file into a batch-specific Parquet stage."""
+    batch_path = staging / source.kind / source.source_date.isoformat() / source.sha256
+    csv_path = landing / source.filename
+    compressed_csv = None
+    if source.archive_member is not None:
+        if source.uncompressed_bytes is None:
+            raise ValueError("Missing archive size")
+        compressed_csv = batch_path / f"{source.archive_member}.gz"
+        prepare_archive(csv_path, compressed_csv, source.archive_member, source.uncompressed_bytes)
+        csv_path = compressed_csv
+    parquet_path = batch_path / "parquet"
+    df = read_csv(spark, csv_path, columns)
+    write_parquet(df, parquet_path, partitions=16 if source.kind == "addresses" else 2)
+    staged = spark.read.parquet(str(parquet_path))
+    validate_dataset(staged, columns, source.expected_rows, source.kind)
+    # Detect accidental modification of the landing object during staging.
+    validate_file(landing / source.filename, source)
+    if compressed_csv is not None:
+        compressed_csv.unlink(missing_ok=True)
+    return staged
 
 
 def main() -> None:
-
-    parser = argparse.ArgumentParser()
-
-    parser.add_argument("--project-root", required=True)
-
+    parser = argparse.ArgumentParser(description="Ingest verified source batches into Bronze.")
+    parser.add_argument("--project-root", required=True, type=Path)
+    parser.add_argument("--snapshot-cutoff")
+    parser.add_argument("--mode", choices=["full"], default="full")
+    parser.add_argument("--migrate-legacy", action="store_true")
     args = parser.parse_args()
-    project_root = Path(args.project_root)
 
-    print("Starting Bronze ingestion pipeline.")
+    # Workspace Python tasks do not guarantee the current working directory.
+    sys.path.insert(0, str(args.project_root / "src"))
+    from delivery_pipeline.config import DEFAULT_CUTOFF, load_config
 
-    # Step 1: Load manifest
-
-    manifest = load_manifest(project_root)
-    landing_path = Path(manifest["landing_path"])
-
-    # Step 2: Validate source files
-
-    print("\n--- SOURCE FILE VALIDATION ---")
-
-    expected_files = {ADDRESS_ARCHIVE, PHARMACY_CSV}
-
-    if set(manifest["files"]) != expected_files:
-        raise ValueError("Unexpected files in manifest")
-
-    for filename, metadata in manifest["files"].items():
-        validate_file(landing_path / filename, metadata)
-
-    print("All raw source files passed validation.")
-
-    # Step 3: Process compressed address dataset
-
-    archive_path = landing_path / ADDRESS_ARCHIVE
-
-    compressed_csv_path = STAGING_PATH / f"{ADDRESS_CSV}.gz"
-
-    prepare_archive(
-        archive_path,
-        compressed_csv_path,
-    )
-
-    # Step 4: Initialize Spark
-
+    config = load_config(args.project_root, args.snapshot_cutoff or DEFAULT_CUTOFF, args.mode)
     spark = SparkSession.builder.getOrCreate()
+    print(f"Starting Bronze ingestion. Snapshot: {config.pharmacies.source_date}")
+    entries = [
+        (config.reference, ADDRESS_COLUMNS, config.bronze_addresses),
+        (config.pharmacies, PHARMACY_COLUMNS, config.bronze_pharmacies),
+    ]
 
-    print(f"\nSpark version: {spark.version}")
+    # Both original files must pass validation before any table writes.
+    for source, _, _ in entries:
+        validate_file(config.landing_path / source.filename, source)
 
-    # Step 5: Read original source data
+    plan = []
+    for source, columns, table in entries:
+        action = inspect_table(spark, table, source, columns, args.migrate_legacy)
+        print(f"{action.upper()}: {table} | {source.batch_id}")
+        plan.append((source, columns, table, action))
 
-    addresses_df = read_csv(
-        spark,
-        compressed_csv_path,
-        ADDRESS_COLUMNS,
-    )
+    # Validate both staged datasets before publishing either one.
+    staged = {}
+    for source, columns, table, action in plan:
+        if action != "skip":
+            staged[table] = stage_source(
+                spark, source, columns, config.landing_path, config.staging_path
+            )
 
-    pharmacies_df = read_csv(
-        spark,
-        landing_path / PHARMACY_CSV,
-        PHARMACY_COLUMNS,
-    )
+    for source, columns, table, action in plan:
+        if action != "skip":
+            write_verified_batch(spark, staged[table], table, source, columns, action)
+        else:
+            print(f"PASS: SKIP existing verified batch {table}")
 
-    # Step 6: Define Parquet destinations
-
-    addresses_parquet_path = STAGING_PATH / "parquet" / "addresses"
-
-    pharmacies_parquet_path = STAGING_PATH / "parquet" / "pharmacies"
-
-    # Step 7: Convert CSV datasets into Parquet
-
-    write_parquet(
-        addresses_df,
-        addresses_parquet_path,
-        partitions=16,
-    )
-
-    write_parquet(
-        pharmacies_df,
-        pharmacies_parquet_path,
-        partitions=2,
-    )
-
-    # Step 8: Read generated Parquet datasets
-
-    addresses_parquet_df = spark.read.parquet(str(addresses_parquet_path))
-
-    pharmacies_parquet_df = spark.read.parquet(str(pharmacies_parquet_path))
-
-    # Step 9: Validate Parquet datasets
-
-    print("\n--- PARQUET VALIDATION ---")
-
-    expected_addresses = manifest["files"][ADDRESS_ARCHIVE]["expected_rows"]
-
-    expected_pharmacies = manifest["files"][PHARMACY_CSV]["expected_rows"]
-
-    validate_dataset(
-        addresses_parquet_df,
-        ADDRESS_COLUMNS,
-        expected_addresses,
-        "addresses",
-    )
-
-    validate_dataset(
-        pharmacies_parquet_df,
-        PHARMACY_COLUMNS,
-        expected_pharmacies,
-        "pharmacies",
-    )
-
-    # Step 10: Create Bronze Delta tables
-
-    print("\n--- BRONZE DELTA TABLES ---")
-
-    write_delta(
-        addresses_parquet_df,
-        ADDRESSES_TABLE,
-    )
-
-    write_delta(
-        pharmacies_parquet_df,
-        PHARMACIES_TABLE,
-    )
-
-    # Step 11: Verify final tables
-
-    print("\n--- FINAL BRONZE VALIDATION ---")
-
-    validate_dataset(
-        spark.table(ADDRESSES_TABLE),
-        ADDRESS_COLUMNS,
-        expected_addresses,
-        ADDRESSES_TABLE,
-    )
-
-    validate_dataset(
-        spark.table(PHARMACIES_TABLE),
-        PHARMACY_COLUMNS,
-        expected_pharmacies,
-        PHARMACIES_TABLE,
-    )
-
-    # Step 12: Clean up intermediate Gzip file
-
-    compressed_csv_path.unlink(missing_ok=True)
-
-    print("\nBronze ingestion pipeline completed successfully.")
+    print("Bronze ingestion completed successfully.")
 
 
 if __name__ == "__main__":
