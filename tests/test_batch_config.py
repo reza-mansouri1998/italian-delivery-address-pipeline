@@ -23,6 +23,28 @@ class ConfigTests(unittest.TestCase):
             config.landing_path.as_posix(), "/Volumes/italian_delivery/bronze/landing/raw/full"
         )
 
+    def test_historical_snapshot(self):
+        config = load_config(PROJECT_ROOT, "2026-12-01")
+        self.assertEqual(config.pharmacies.source_date.isoformat(), "2026-12-01")
+        self.assertEqual(config.pharmacies.filename, "FRM_FARMA_5_20261202.csv")
+        self.assertEqual(config.pharmacies.size_bytes, 11_093_304)
+        self.assertEqual(
+            config.pharmacies.sha256,
+            "97408983598d1b9a3a538ac6caa982b49d52241aa4ee9be278a1390f7ac02951",
+        )
+        self.assertEqual(config.pharmacies.expected_rows, 59_330)
+        self.assertEqual(config.pharmacies.expected_selected_rows, 20_781)
+        self.assertEqual(config.pharmacies.expected_prepared_rows, 20_781)
+
+    def test_independent_snapshots_share_reference(self):
+        first = load_config(PROJECT_ROOT, "2026-12-01")
+        second = load_config(PROJECT_ROOT, "2026-12-24")
+        self.assertEqual(first.reference, second.reference)
+        self.assertNotEqual(first.pharmacies.sha256, second.pharmacies.sha256)
+        self.assertNotEqual(first.pharmacies.batch_id, second.pharmacies.batch_id)
+        self.assertLess(first.pharmacies.source_date, second.pharmacies.source_date)
+        self.assertEqual(first.gold_delivery_sites, second.gold_delivery_sites)
+
     def test_repeat_identity(self):
         first = load_config(PROJECT_ROOT, "2026-12-24")
         second = load_config(PROJECT_ROOT, "2026-12-24")
@@ -32,7 +54,7 @@ class ConfigTests(unittest.TestCase):
 
     def test_unknown_snapshot_rejected(self):
         with self.assertRaises(ValueError):
-            load_config(PROJECT_ROOT, "2026-12-01")
+            load_config(PROJECT_ROOT, "1900-01-01")
 
     def test_sample_cannot_write_full(self):
         with self.assertRaises(ValueError):

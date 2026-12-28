@@ -11,6 +11,14 @@
     "expected_prepared_rows": 26449399
   },
   "snapshots": {
+    "2026-12-01": {
+      "filename": "FRM_FARMA_5_20261202.csv",
+      "size_bytes": 11093304,
+      "sha256": "97408983598d1b9a3a538ac6caa982b49d52241aa4ee9be278a1390f7ac02951",
+      "expected_rows": 59330,
+      "expected_selected_rows": 20781,
+      "expected_prepared_rows": 20781
+    },
     "2026-12-24": {
       "filename": "FRM_FARMA_5_20261228.csv",
       "size_bytes": 11121463,
