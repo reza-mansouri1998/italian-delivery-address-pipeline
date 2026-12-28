@@ -1,13 +1,19 @@
 """Gold address reconciliation layer."""
 
+from __future__ import annotations
+
 import argparse
+import re
+import sys
+from datetime import date
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
-PHARMACIES_TABLE = "italian_delivery.silver.pharmacies"
-ADDRESSES_TABLE = "italian_delivery.silver.addresses"
+if TYPE_CHECKING:
+    from delivery_pipeline.config import PipelineConfig
 
 GOLD_SCHEMA = [
     ("pharmacy_id", "string"),
@@ -162,50 +168,360 @@ def validate_gold_candidates(
     print("All mandatory Gold quality checks passed.")
 
 
-def main() -> None:
-    """Execute the Gold matching preview without publishing a table."""
+# The six published business columns deliberately exclude ingestion metadata.
+BUSINESS_COLUMNS = [name for name, _ in GOLD_SCHEMA]
+SILVER_ADDRESS_SCHEMA = [
+    ("municipality_code", "string"),
+    ("street_name", "string"),
+    ("civic_number", "string"),
+    ("suffix", "string"),
+    ("specificita", "string"),
+    ("access_id", "bigint"),
+    ("_batch_id", "string"),
+    ("_reference_batch_id", "string"),
+]
+SILVER_PHARMACY_SCHEMA = [
+    ("pharmacy_id", "string"),
+    ("source_record_count", "bigint"),
+    ("municipality_code", "string"),
+    ("source_address", "string"),
+    ("normalized_address", "string"),
+    ("pre_match_status", "string"),
+    ("street_name", "string"),
+    ("civic_number", "string"),
+    ("suffix", "string"),
+    ("snapshot_cutoff", "date"),
+    ("_batch_id", "string"),
+    ("_reference_batch_id", "string"),
+]
+STATE = "pipeline.publication_status"
+CUTOFF = "pipeline.snapshot_cutoff"
+PHARMACY_BATCH = "pipeline.pharmacy_batch_id"
+REFERENCE_BATCH = "pipeline.reference_batch_id"
 
-    parser = argparse.ArgumentParser(
-        description="Preview and validate Gold reconciliation results."
+
+def latest_history(spark: SparkSession, table_name: str):
+    """Return the latest Delta transaction; fail if history is unavailable."""
+    row = spark.sql(f"DESCRIBE HISTORY {table_name} LIMIT 1").first()
+    if row is None:
+        raise ValueError(f"Missing Delta history: {table_name}")
+    return row
+
+
+def read_pinned_delta(spark: SparkSession, table_name: str) -> DataFrame:
+    """Pin a Delta version so validation and MERGE use the same source data."""
+    version = int(latest_history(spark, table_name).version)
+    print(f"Reading pinned Delta version: {table_name} @ {version}")
+    return spark.sql(f"SELECT * FROM {table_name} VERSION AS OF {version}")
+
+
+def validate_silver_inputs(
+    pharmacies: DataFrame, addresses: DataFrame, config: PipelineConfig
+) -> None:
+    """Reject partial, mixed or stale Silver snapshots before any Gold write."""
+    if pharmacies.dtypes != SILVER_PHARMACY_SCHEMA:
+        raise ValueError(f"Unexpected Silver pharmacy schema: {pharmacies.dtypes}")
+    if addresses.dtypes != SILVER_ADDRESS_SCHEMA:
+        raise ValueError(f"Unexpected Silver address schema: {addresses.dtypes}")
+    pharmacy_batch = config.pharmacies.batch_id
+    reference_batch = config.reference.batch_id
+    invalid_pharmacy = (
+        ~F.col("_batch_id").eqNullSafe(F.lit(pharmacy_batch))
+        | ~F.col("_reference_batch_id").eqNullSafe(F.lit(reference_batch))
+        | ~F.col("snapshot_cutoff").eqNullSafe(F.lit(config.pharmacies.source_date))
+        | F.col("source_record_count").isNull()
+        | (F.col("source_record_count") < 1)
     )
+    invalid_reference = (
+        ~F.col("_batch_id").eqNullSafe(F.lit(reference_batch))
+        | ~F.col("_reference_batch_id").eqNullSafe(F.lit(reference_batch))
+        | F.col("access_id").isNull()
+    )
+    pharmacy_metrics = pharmacies.agg(
+        F.count("*").alias("rows"),
+        F.sum("source_record_count").alias("selected_rows"),
+        F.count(F.when(invalid_pharmacy, 1)).alias("violations"),
+    ).first()
+    reference_metrics = addresses.agg(
+        F.count("*").alias("rows"),
+        F.count(F.when(invalid_reference, 1)).alias("violations"),
+    ).first()
+    if (
+        pharmacy_metrics is None
+        or pharmacy_metrics.rows != config.pharmacies.expected_prepared_rows
+        or pharmacy_metrics.selected_rows != config.pharmacies.expected_selected_rows
+        or pharmacy_metrics.violations != 0
+    ):
+        raise ValueError(f"Incomplete or incompatible Silver pharmacies: {pharmacy_metrics}")
+    if (
+        reference_metrics is None
+        or reference_metrics.rows != config.reference.expected_prepared_rows
+        or reference_metrics.violations != 0
+    ):
+        raise ValueError(f"Incomplete or incompatible Silver addresses: {reference_metrics}")
+    print("\n--- SILVER SNAPSHOT COMPLETENESS ---")
+    print(f"PASS: pharmacy batch {pharmacy_batch}")
+    print(f"PASS: reference batch {reference_batch}")
+    print(f"PASS: selected pharmacy records: {pharmacy_metrics.selected_rows:,}")
+    print(f"PASS: distinct prepared pharmacy rows: {pharmacy_metrics.rows:,}")
+    print(f"PASS: eligible reference records: {reference_metrics.rows:,}")
+
+
+def assert_same_rows(left: DataFrame, right: DataFrame, label: str) -> None:
+    """Compare complete row multisets with null-safe SQL set semantics."""
+    if left.dtypes != right.dtypes:
+        raise ValueError(f"Schema mismatch for {label}")
+    if left.exceptAll(right).limit(1).count() or right.exceptAll(left).limit(1).count():
+        raise ValueError(f"Data mismatch for {label}")
+    print(f"PASS: {label}")
+
+
+def validate_target_keys(target: DataFrame) -> int:
+    """Validate key uniqueness and the exact six-column Gold schema."""
+    if target.dtypes != GOLD_SCHEMA:
+        raise ValueError(f"Unexpected target schema: {target.dtypes}")
+    metrics = target.agg(
+        F.count("*").alias("rows"),
+        F.countDistinct("pharmacy_id").alias("unique_ids"),
+        F.count(F.when(F.trim(F.col("pharmacy_id")) == "", 1)).alias("blank_ids"),
+    ).first()
+    if metrics is None or metrics.rows != metrics.unique_ids or metrics.blank_ids:
+        raise ValueError(f"Target contains invalid or duplicate identifiers: {metrics}")
+    return int(metrics.rows)
+
+
+def change_counts(target: DataFrame, source: DataFrame) -> dict[str, int]:
+    """Count inserts, updates, deletes and unchanged rows by business values."""
+    t = target.alias("t")
+    s = source.alias("s")
+    joined = t.join(s, F.col("t.pharmacy_id") == F.col("s.pharmacy_id"), "full_outer")
+    changed = F.lit(False)
+    for column in BUSINESS_COLUMNS[1:]:
+        changed = changed | ~F.col(f"t.{column}").eqNullSafe(F.col(f"s.{column}"))
+    classification = (
+        F.when(F.col("t.pharmacy_id").isNull(), "inserted")
+        .when(F.col("s.pharmacy_id").isNull(), "deleted")
+        .when(changed, "updated")
+        .otherwise("unchanged")
+    )
+    counts = dict.fromkeys(("inserted", "updated", "deleted", "unchanged"), 0)
+    for row in joined.select(classification.alias("action")).groupBy("action").count().collect():
+        counts[row.action] = int(row["count"])
+    return counts
+
+
+def check_publication_guard(
+    properties: dict[str, str],
+    target_rows: int,
+    cutoff: str,
+    pharmacy_batch: str,
+    reference_batch: str,
+) -> None:
+    """For one serialized writer, fail closed for stale/unknown publication state."""
+    status = properties.get(STATE)
+    if status == "EMPTY":
+        if target_rows != 0 or any(
+            key in properties for key in (CUTOFF, PHARMACY_BATCH, REFERENCE_BATCH)
+        ):
+            raise ValueError("Invalid empty target publication state")
+        return
+    if status not in {"PENDING", "PUBLISHED"}:
+        raise ValueError("Gold target lacks a recognized publication marker; refusing to write")
+    saved_cutoff = properties.get(CUTOFF)
+    saved_pharmacy = properties.get(PHARMACY_BATCH)
+    saved_reference = properties.get(REFERENCE_BATCH)
+    if not saved_cutoff or not saved_pharmacy or not saved_reference:
+        raise ValueError("Gold target publication marker is incomplete")
+    incoming_date = date.fromisoformat(cutoff)
+    previous_date = date.fromisoformat(saved_cutoff)
+    if incoming_date < previous_date:
+        raise ValueError(f"Older snapshot {cutoff} cannot replace {saved_cutoff}")
+    same_batch = (
+        cutoff == saved_cutoff
+        and pharmacy_batch == saved_pharmacy
+        and reference_batch == saved_reference
+    )
+    if status == "PENDING" and not same_batch:
+        raise ValueError(
+            "An unfinished publication must be retried using the same snapshot and batches"
+        )
+    if incoming_date == previous_date and not same_batch:
+        raise ValueError("Different source batches for the same cutoff require explicit review")
+    if status == "PUBLISHED" and target_rows == 0:
+        raise ValueError("Previously published Gold target is unexpectedly empty")
+
+
+def get_properties(spark: SparkSession, table_name: str) -> dict[str, str]:
+    return {row.key: row.value for row in spark.sql(f"SHOW TBLPROPERTIES {table_name}").collect()}
+
+
+def set_publication_marker(
+    spark: SparkSession,
+    table_name: str,
+    status: str,
+    config: PipelineConfig,
+) -> None:
+    properties = {
+        STATE: status,
+        CUTOFF: config.pharmacies.source_date.isoformat(),
+        PHARMACY_BATCH: config.pharmacies.batch_id,
+        REFERENCE_BATCH: config.reference.batch_id,
+    }
+    # The values originate from the strict manifest parser, not arbitrary SQL input.
+    if any(not re.fullmatch(r"[A-Za-z0-9:_-]+", value) for value in properties.values()):
+        raise ValueError("Unexpected publication marker value")
+    assignments = ", ".join(f"'{key}' = '{value}'" for key, value in properties.items())
+    spark.sql(f"ALTER TABLE {table_name} SET TBLPROPERTIES ({assignments})").collect()
+    print(f"Publication marker: {status} | {properties[CUTOFF]}")
+
+
+def publish_delivery_sites(
+    spark: SparkSession,
+    result: DataFrame,
+    config: PipelineConfig,
+    project_root: Path,
+) -> None:
+    """Publish a fully validated candidate using one transactional Delta MERGE."""
+    table_name = config.gold_delivery_sites
+    merge_path = project_root / "sql" / "merge_delivery_sites.sql"
+    merge_sql = merge_path.read_text(encoding="utf-8")
+    cutoff = config.pharmacies.source_date.isoformat()
+    if not re.fullmatch(r"[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*", table_name):
+        raise ValueError("Invalid configured Gold table name")
+    marker = "MERGE INTO gold_target"
+    if merge_sql.count(marker) != 1:
+        raise ValueError("MERGE SQL must contain exactly one target placeholder")
+    merge_sql = merge_sql.replace(marker, f"MERGE INTO {table_name}", 1)
+    if not spark.catalog.tableExists(table_name):
+        columns = ", ".join(f"{name} {dtype.upper()}" for name, dtype in GOLD_SCHEMA)
+        spark.sql(
+            f"CREATE TABLE {table_name} ({columns}) USING DELTA TBLPROPERTIES ('{STATE}' = 'EMPTY')"
+        ).collect()
+        print(f"Created empty target: {table_name}")
+
+    target = spark.table(table_name)
+    target_rows = validate_target_keys(target)
+    properties = get_properties(spark, table_name)
+    check_publication_guard(
+        properties,
+        target_rows,
+        cutoff,
+        config.pharmacies.batch_id,
+        config.reference.batch_id,
+    )
+    counts = change_counts(target, result)
+    if counts["updated"] + counts["deleted"] + counts["unchanged"] != target_rows:
+        raise ValueError("Planned target counts do not reconcile")
+    expected_rows = config.pharmacies.expected_prepared_rows
+    if counts["inserted"] + counts["updated"] + counts["unchanged"] != expected_rows:
+        raise ValueError("Planned source counts do not reconcile")
+    print("\n--- GOLD MERGE CHANGE COUNTS ---")
+    for action, count in counts.items():
+        print(f"{action.upper()}: {count:,}")
+
+    # An independently validated candidate is already registered as gold_candidates.
+    # The separate PENDING marker deliberately precedes business data changes.
+    # Do not run overlapping writers or manually modify this target.
+    needs_changes = counts["inserted"] + counts["updated"] + counts["deleted"] > 0
+    already_published = properties.get(STATE) == "PUBLISHED" and properties.get(CUTOFF) == cutoff
+    if needs_changes:
+        set_publication_marker(spark, table_name, "PENDING", config)
+        before_version = int(latest_history(spark, table_name).version)
+        result.createOrReplaceTempView("gold_candidates")
+        spark.sql(merge_sql).collect()
+        merge_history = (
+            spark.sql(f"DESCRIBE HISTORY {table_name}")
+            .filter((F.col("version") > before_version) & (F.col("operation") == "MERGE"))
+            .limit(2)
+            .collect()
+        )
+        if len(merge_history) != 1:
+            raise ValueError("Could not verify exactly one committed MERGE transaction")
+        history = merge_history[0]
+        metrics = history.operationMetrics or {}
+        print(f"Committed Delta MERGE version: {history.version}")
+        print(f"Delta operation metrics: {metrics}")
+        for action, key in (
+            ("inserted", "numTargetRowsInserted"),
+            ("updated", "numTargetRowsUpdated"),
+            ("deleted", "numTargetRowsDeleted"),
+        ):
+            if key not in metrics or int(metrics[key]) != counts[action]:
+                raise ValueError(f"Delta MERGE {action} metric does not match the preflight count")
+    else:
+        print("No business changes; skipped MERGE to avoid an unnecessary write.")
+
+    published = spark.table(table_name)
+    if validate_target_keys(published) != expected_rows:
+        raise ValueError("Published Gold row count is incorrect")
+    assert_same_rows(published, result, "published Gold equals the complete candidate")
+    if needs_changes or not already_published:
+        set_publication_marker(spark, table_name, "PUBLISHED", config)
+    print(f"Final Gold rows: {expected_rows:,}")
+    print("Gold publication completed successfully.")
+
+
+def main() -> None:
+    """Validate the requested snapshot; publish only with an explicit switch."""
+    parser = argparse.ArgumentParser(description="Reconcile a verified pharmacy snapshot.")
     parser.add_argument("--project-root", required=True, type=Path)
+    parser.add_argument("--snapshot-cutoff")
+    parser.add_argument("--mode", choices=["full"], default="full")
+    parser.add_argument("--publish", action="store_true")
     args = parser.parse_args()
 
-    print("Starting Gold address reconciliation preview.")
+    sys.path.insert(0, str(args.project_root / "src"))
+    from delivery_pipeline.bronze import ADDRESS_COLUMNS, PHARMACY_COLUMNS, read_verified_batch
+    from delivery_pipeline.config import DEFAULT_CUTOFF, load_config
+    from delivery_pipeline.silver import prepare_pharmacies, select_valid_pharmacies
 
+    config = load_config(args.project_root, args.snapshot_cutoff or DEFAULT_CUTOFF, args.mode)
     spark = SparkSession.builder.getOrCreate()
+    print(f"Starting Gold reconciliation. Snapshot: {config.pharmacies.source_date}")
+    print(f"Publication enabled: {args.publish}")
 
-    pharmacies = spark.table(PHARMACIES_TABLE)
-    addresses = spark.table(ADDRESSES_TABLE)
+    # Verify both upstream raw batches before using their prepared Silver output.
+    raw_pharmacies = read_verified_batch(
+        spark, config.bronze_pharmacies, config.pharmacies, PHARMACY_COLUMNS
+    )
+    read_verified_batch(spark, config.bronze_addresses, config.reference, ADDRESS_COLUMNS)
+    pharmacies = read_pinned_delta(spark, config.silver_pharmacies)
+    addresses = read_pinned_delta(spark, config.silver_addresses)
+    validate_silver_inputs(pharmacies, addresses, config)
 
-    valid_statuses = ["READY_FOR_MATCH", *REVIEW_STATUSES]
-
-    unexpected = pharmacies.filter(
-        F.col("pre_match_status").isNull() | ~F.col("pre_match_status").isin(*valid_statuses)
+    # Independently re-derive the small pharmacy selection from its trusted raw batch.
+    selected = select_valid_pharmacies(raw_pharmacies, config.pharmacies.source_date)
+    if selected.count() != config.pharmacies.expected_selected_rows:
+        raise ValueError("Bronze pharmacy validity selection is incomplete")
+    expected_pharmacies = prepare_pharmacies(selected)
+    actual_pharmacies = pharmacies.select(*expected_pharmacies.columns)
+    assert_same_rows(
+        actual_pharmacies, expected_pharmacies, "Silver pharmacies equal Bronze-derived selection"
     )
 
-    if unexpected.limit(1).count() > 0:
-        raise ValueError("Unexpected pharmacy pre-match status.")
-
+    statuses = ["READY_FOR_MATCH", *REVIEW_STATUSES]
+    unexpected = pharmacies.filter(
+        F.col("pre_match_status").isNull() | ~F.col("pre_match_status").isin(*statuses)
+    )
+    if unexpected.limit(1).count():
+        raise ValueError("Unexpected pharmacy pre-match status")
     candidates = find_address_candidates(pharmacies, addresses)
-
     print("\n--- MATCHING EXECUTION PLAN ---")
     candidates.explain(mode="formatted")
-
     result = classify_delivery_sites(pharmacies, candidates)
-
     validate_gold_candidates(spark, pharmacies, result, args.project_root)
 
     print("\n--- GOLD RESOLUTION COUNTS ---")
     result.groupBy("resolution").count().orderBy("resolution").show(truncate=False)
-
     print("\n--- RECONCILIATION EXAMPLES ---")
     result.filter(F.col("pharmacy_id").isin("336", "2676", "17744", "15335")).orderBy(
         "pharmacy_id"
     ).show(truncate=False)
-
-    print("Gold matching preview completed successfully.")
-    print("No Gold table has been published.")
+    if args.publish:
+        publish_delivery_sites(spark, result, config, args.project_root)
+    else:
+        print("Gold matching and completeness preview completed successfully.")
+        print("No Gold table has been published. Use --publish only for an approved snapshot.")
 
 
 if __name__ == "__main__":
