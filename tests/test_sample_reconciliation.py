@@ -15,6 +15,7 @@ from delivery_pipeline.gold import (
     GOLD_SCHEMA,
     classify_delivery_sites,
     find_address_candidates,
+    validate_gold_candidates,
 )
 from delivery_pipeline.silver import (
     prepare_addresses,
@@ -69,6 +70,7 @@ def test_sample_reconciliation(
     result = classify_delivery_sites(pharmacies, candidates)
 
     assert result.dtypes == GOLD_SCHEMA
+    validate_gold_candidates(spark, pharmacies, result, ROOT)
 
     rows = result.collect()
 
