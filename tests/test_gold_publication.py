@@ -1,7 +1,6 @@
 """Tests for the Gold publication guard and null-safe change classification."""
 
 import pytest
-from pyspark.sql import SparkSession
 
 from delivery_pipeline.gold import (
     CUTOFF,
@@ -68,18 +67,8 @@ def test_pending_requires_same_batch():
 
 
 @pytest.fixture(scope="module")
-def local_gold_spark():
-    spark = (
-        SparkSession.builder.master("local[2]")
-        .appName("gold-publication-tests")
-        .config("spark.ui.enabled", "false")
-        .config("spark.sql.shuffle.partitions", "2")
-        .getOrCreate()
-    )
-    try:
-        yield spark
-    finally:
-        spark.stop()
+def local_gold_spark(spark):
+    return spark
 
 
 def make_gold(spark, rows):

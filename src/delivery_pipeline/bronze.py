@@ -183,8 +183,14 @@ def create_schema(columns: list[str]) -> StructType:
 def validate_header(
     path: Path,
     expected_columns: list[str],
+    *,
+    optional_columns: tuple[str, ...] = (),
 ) -> list[str]:
-    """Validate exact column membership and return the source column order."""
+    """Validate required and explicitly approved optional columns."""
+    canonical_columns = expected_columns + list(optional_columns)
+
+    if len(canonical_columns) != len(set(canonical_columns)):
+        raise ValueError("Invalid column contract: duplicate columns")
 
     opener = gzip.open if path.suffix == ".gz" else open
 
@@ -197,10 +203,19 @@ def validate_header(
         reader = csv.reader(file, delimiter=";")
         actual_columns = next(reader, [])
 
-    if len(actual_columns) != len(expected_columns) or set(actual_columns) != set(expected_columns):
+    actual = set(actual_columns)
+    required = set(expected_columns)
+    allowed = set(canonical_columns)
+
+    if (
+        len(actual_columns) != len(actual)
+        or not required.issubset(actual)
+        or not actual.issubset(allowed)
+    ):
         raise ValueError(
             f"Unexpected CSV header in {path.name}. "
-            f"Expected: {expected_columns}. "
+            f"Required: {expected_columns}. "
+            f"Optional: {list(optional_columns)}. "
             f"Actual: {actual_columns}."
         )
 
@@ -212,12 +227,18 @@ def read_csv(
     spark: SparkSession,
     path: Path,
     columns: list[str],
+    *,
+    optional_columns: tuple[str, ...] = (),
 ) -> DataFrame:
-    """Read CSV data using an explicit raw schema."""
+    """Read CSV using an explicit and controlled source schema."""
 
     print(f"\nReading: {path}")
 
-    actual_columns = validate_header(path, columns)
+    actual_columns = validate_header(
+        path,
+        columns,
+        optional_columns=optional_columns,
+    )
 
     dataframe = (
         spark.read.format("csv")
@@ -233,7 +254,17 @@ def read_csv(
         .option("ignoreTrailingWhiteSpace", False)
         .schema(create_schema(actual_columns))
         .load(str(path))
-        .select(*columns)
+    )
+
+    canonical_columns = columns + list(optional_columns)
+
+    actual = set(actual_columns)
+
+    dataframe = dataframe.select(
+        *[
+            F.col(column) if column in actual else F.lit(None).cast("string").alias(column)
+            for column in canonical_columns
+        ]
     )
 
     dataframe.printSchema()
