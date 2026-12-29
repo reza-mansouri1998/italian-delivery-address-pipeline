@@ -6,6 +6,7 @@ import argparse
 import csv
 import gzip
 import hashlib
+import logging
 import shutil
 import sys
 import tempfile
@@ -19,6 +20,8 @@ from pyspark.sql.types import StringType, StructField, StructType
 
 if TYPE_CHECKING:
     from delivery_pipeline.config import Source
+
+LOGGER = logging.getLogger("delivery_pipeline.bronze")
 
 CHUNK_SIZE = 8 * 1024 * 1024
 METADATA_SCHEMA = [
@@ -99,9 +102,9 @@ def validate_file(path: Path, source: Source) -> None:
     if actual_hash != source.sha256:
         raise ValueError(f"SHA-256 mismatch: {path.name}")
 
-    print(f"PASS: {path.name}")
-    print(f"Size: {actual_size:,} bytes")
-    print(f"SHA-256: {actual_hash}")
+    LOGGER.info("PASS: %s", path.name)
+    LOGGER.info("Size: %s bytes", format(actual_size, ","))
+    LOGGER.info("SHA-256: %s", actual_hash)
 
 
 def prepare_archive(
@@ -112,7 +115,7 @@ def prepare_archive(
 ) -> None:
     """Convert the ZIP member into Gzip using small chunks."""
 
-    print("\n--- COMPRESSED FILE PROCESSING ---")
+    LOGGER.info("--- COMPRESSED FILE PROCESSING ---")
 
     bytes_processed = 0
 
@@ -159,10 +162,10 @@ def prepare_archive(
         if output_path.stat().st_size != temp_path.stat().st_size:
             raise ValueError("Staged Gzip file size mismatch")
 
-    print("Compressed file preparation completed.")
-    print(f"Processed bytes: {bytes_processed:,}")
-    print(f"Output size: {output_path.stat().st_size:,} bytes")
-    print(f"Output path: {output_path}")
+    LOGGER.info("Compressed file preparation completed.")
+    LOGGER.info("Processed bytes: %s", format(bytes_processed, ","))
+    LOGGER.info("Output size: %s bytes", format(output_path.stat().st_size, ","))
+    LOGGER.info("Output path: %s", output_path)
 
 
 def create_schema(columns: list[str]) -> StructType:
@@ -219,7 +222,7 @@ def validate_header(
             f"Actual: {actual_columns}."
         )
 
-    print(f"PASS: Header validation for {path.name}")
+    LOGGER.info("PASS: Header validation for %s", path.name)
     return actual_columns
 
 
@@ -232,7 +235,7 @@ def read_csv(
 ) -> DataFrame:
     """Read CSV using an explicit and controlled source schema."""
 
-    print(f"\nReading: {path}")
+    LOGGER.info("Reading: %s", path)
 
     actual_columns = validate_header(
         path,
@@ -279,7 +282,7 @@ def write_parquet(
 ) -> None:
     """Convert the DataFrame into compressed Parquet."""
 
-    print(f"\nWriting Parquet: {output_path}")
+    LOGGER.info("Writing Parquet: %s", output_path)
 
     (
         dataframe.repartition(partitions)
@@ -288,7 +291,7 @@ def write_parquet(
         .parquet(str(output_path))
     )
 
-    print("Parquet conversion completed.")
+    LOGGER.info("Parquet conversion completed.")
 
 
 def validate_dataset(
@@ -314,9 +317,9 @@ def validate_dataset(
             f"Actual: {actual_rows:,}."
         )
 
-    print(f"PASS: {dataset_name}")
-    print(f"Rows: {actual_rows:,}")
-    print(f"Columns: {len(dataframe.columns)}")
+    LOGGER.info("PASS: %s", dataset_name)
+    LOGGER.info("Rows: %s", format(actual_rows, ","))
+    LOGGER.info("Columns: %s", len(dataframe.columns))
 
 
 def raw_schema(columns: list[str]) -> list[tuple[str, str]]:
@@ -340,7 +343,7 @@ def validate_batch(df: DataFrame, source: Source, columns: list[str]) -> None:
     ).first()
     if metrics is None or metrics.rows != source.expected_rows or metrics.invalid_metadata:
         raise ValueError(f"Incomplete or invalid Bronze batch: {source.batch_id}; {metrics}")
-    print(f"PASS: {source.batch_id}: {metrics.rows:,} verified Bronze rows")
+    LOGGER.info("PASS: %s: %s verified Bronze rows", source.batch_id, format(metrics.rows, ","))
 
 
 def read_verified_batch(
@@ -414,7 +417,7 @@ def write_verified_batch(
     else:
         raise ValueError(f"Unexpected ingestion action: {action}")
     read_verified_batch(spark, table_name, source, columns)
-    print(f"PASS: {action.upper()} {table_name}")
+    LOGGER.info("PASS: %s %s", action.upper(), table_name)
 
 
 def stage_source(
@@ -452,12 +455,30 @@ def main() -> None:
 
     # Workspace Python tasks do not guarantee the current working directory.
     sys.path.insert(0, str(args.project_root / "src"))
+
+    from delivery_pipeline.utils.exceptions import DataIngestionError
+    from delivery_pipeline.utils.logger import configure_logging
+
+    configure_logging()
+
+    try:
+        run_ingestion(args)
+    except (ValueError, FileNotFoundError) as exc:
+        LOGGER.error("Bronze ingestion failed: %s", exc)
+        raise DataIngestionError(str(exc)) from exc
+    except Exception as exc:
+        LOGGER.error("Unexpected Bronze ingestion failure: %s", exc)
+        raise
+
+
+def run_ingestion(args: argparse.Namespace) -> None:
+    """Execute the verified Bronze ingestion workflow."""
     from delivery_pipeline.config import DEFAULT_CUTOFF, load_config
 
     config = load_config(args.project_root, args.snapshot_cutoff or DEFAULT_CUTOFF, args.mode)
-    print(f"Execution mode: {config.mode}")
+    LOGGER.info("Execution mode: %s", config.mode)
     spark = SparkSession.builder.getOrCreate()
-    print(f"Starting Bronze ingestion. Snapshot: {config.pharmacies.source_date}")
+    LOGGER.info("Starting Bronze ingestion. Snapshot: %s", config.pharmacies.source_date)
     entries = [
         (config.reference, ADDRESS_COLUMNS, config.bronze_addresses),
         (config.pharmacies, PHARMACY_COLUMNS, config.bronze_pharmacies),
@@ -470,7 +491,7 @@ def main() -> None:
     plan = []
     for source, columns, table in entries:
         action = inspect_table(spark, table, source, columns, args.migrate_legacy)
-        print(f"{action.upper()}: {table} | {source.batch_id}")
+        LOGGER.info("%s: %s | %s", action.upper(), table, source.batch_id)
         plan.append((source, columns, table, action))
 
     # Validate both staged datasets before publishing either one.
@@ -485,9 +506,9 @@ def main() -> None:
         if action != "skip":
             write_verified_batch(spark, staged[table], table, source, columns, action)
         else:
-            print(f"PASS: SKIP existing verified batch {table}")
+            LOGGER.info("PASS: SKIP existing verified batch %s", table)
 
-    print("Bronze ingestion completed successfully.")
+    LOGGER.info("Bronze ingestion completed successfully.")
 
 
 if __name__ == "__main__":

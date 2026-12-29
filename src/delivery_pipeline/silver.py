@@ -1,12 +1,15 @@
 """Silver transformation layer."""
 
 import argparse
+import logging
 import sys
 from datetime import date
 from pathlib import Path
 
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
+
+LOGGER = logging.getLogger("delivery_pipeline.silver")
 
 DATE_FORMAT = "dd/MM/yyyy"
 
@@ -227,7 +230,7 @@ def write_silver_table(
             overwrite_schema = True
     if expected_rows <= 0:
         raise ValueError(f"Cannot write empty table: {table_name}")
-    print(f"\nWriting Delta table: {table_name}")
+    LOGGER.info("Writing Delta table: %s", table_name)
     writer = df.write.format("delta").mode("overwrite")
     if overwrite_schema:
         writer = writer.option("overwriteSchema", True)
@@ -247,13 +250,18 @@ def write_silver_table(
         or metrics.invalid_metadata
     ):
         raise ValueError(f"Silver publication validation failed: {table_name}")
-    print(f"PASS: {table_name} | Rows: {metrics.rows:,} | Columns: {len(df.columns)}")
+    LOGGER.info(
+        "PASS: %s | Rows: %s | Columns: %s",
+        table_name,
+        format(metrics.rows, ","),
+        len(df.columns),
+    )
 
 
 def require_count(actual: int, expected: int, label: str) -> None:
     if actual != expected:
         raise ValueError(f"{label}: expected {expected:,}, got {actual:,}")
-    print(f"PASS: {label}: {actual:,}")
+    LOGGER.info("PASS: %s: %s", label, format(actual, ","))
 
 
 def main() -> None:
@@ -266,6 +274,24 @@ def main() -> None:
     args = parser.parse_args()
 
     sys.path.insert(0, str(args.project_root / "src"))
+
+    from delivery_pipeline.utils.exceptions import DataQualityError
+    from delivery_pipeline.utils.logger import configure_logging
+
+    configure_logging()
+
+    try:
+        run_transformation(args)
+    except (ValueError, FileNotFoundError) as exc:
+        LOGGER.error("Silver transformation failed: %s", exc)
+        raise DataQualityError(str(exc)) from exc
+    except Exception as exc:
+        LOGGER.error("Unexpected Silver transformation failure: %s", exc)
+        raise
+
+
+def run_transformation(args: argparse.Namespace) -> None:
+    """Execute the verified Silver snapshot transformation."""
     from delivery_pipeline.bronze import (
         ADDRESS_COLUMNS,
         PHARMACY_COLUMNS,
@@ -274,14 +300,14 @@ def main() -> None:
     from delivery_pipeline.config import DEFAULT_CUTOFF, load_config
 
     config = load_config(args.project_root, args.snapshot_cutoff or DEFAULT_CUTOFF, args.mode)
-    print(f"Execution mode: {config.mode}")
+    LOGGER.info("Execution mode: %s", config.mode)
     spark = SparkSession.builder.getOrCreate()
     cutoff = config.pharmacies.source_date
     pharmacy_batch = config.pharmacies.batch_id
     reference_batch = config.reference.batch_id
-    print(f"Starting Silver transformation. Snapshot cutoff: {cutoff}")
-    print(f"Pharmacy batch: {pharmacy_batch}")
-    print(f"Reference batch: {reference_batch}")
+    LOGGER.info("Starting Silver transformation. Snapshot cutoff: %s", cutoff)
+    LOGGER.info("Pharmacy batch: %s", pharmacy_batch)
+    LOGGER.info("Reference batch: %s", reference_batch)
 
     # Reject missing/incomplete source batches even when running Silver alone.
     pharmacies = read_verified_batch(
@@ -291,7 +317,7 @@ def main() -> None:
         spark, config.bronze_addresses, config.reference, ADDRESS_COLUMNS
     )
 
-    print("\n--- PHARMACY TRANSFORMATION ---")
+    LOGGER.info("--- PHARMACY TRANSFORMATION ---")
     selected = select_valid_pharmacies(pharmacies, cutoff)
     if config.pharmacies.expected_selected_rows is None:
         raise ValueError("Missing selected pharmacy row expectation")
@@ -312,10 +338,10 @@ def main() -> None:
     prepared_pharmacies.groupBy("pre_match_status").count().orderBy("pre_match_status").show(
         truncate=False
     )
-    print("\n--- CONFLICTING RECORDS ---")
+    LOGGER.info("--- CONFLICTING RECORDS ---")
     prepared_pharmacies.filter(F.col("pre_match_status") == "SOURCE_CONFLICT").show(truncate=False)
 
-    print("\n--- NATIONAL ADDRESS TRANSFORMATION ---")
+    LOGGER.info("--- NATIONAL ADDRESS TRANSFORMATION ---")
     prepared_addresses = (
         prepare_addresses(addresses)
         .withColumn("_batch_id", F.lit(reference_batch))
@@ -327,7 +353,7 @@ def main() -> None:
         "Eligible reference records",
     )
     missing = prepared_addresses.filter(F.col("access_id").isNull()).count()
-    print(f"Missing reference access IDs: {missing:,}")
+    LOGGER.info("Missing reference access IDs: %s", format(missing, ","))
     if missing:
         raise ValueError("Missing access identifiers in the eligible reference")
 
@@ -354,7 +380,7 @@ def main() -> None:
 
     for df, table, expected, batch in outputs:
         write_silver_table(spark, df, table, expected, batch, reference_batch, args.migrate_legacy)
-    print("\nSilver transformation completed successfully.")
+    LOGGER.info("Silver transformation completed successfully.")
 
 
 if __name__ == "__main__":

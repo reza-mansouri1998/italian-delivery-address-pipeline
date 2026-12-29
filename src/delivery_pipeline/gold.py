@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import re
 import sys
 from datetime import date
@@ -14,6 +15,8 @@ from pyspark.sql import functions as F
 
 if TYPE_CHECKING:
     from delivery_pipeline.config import PipelineConfig
+
+LOGGER = logging.getLogger("delivery_pipeline.gold")
 
 GOLD_SCHEMA = [
     ("pharmacy_id", "string"),
@@ -145,16 +148,22 @@ def validate_gold_candidates(
     selected_rows = values.pop("selected_rows")
     candidate_rows = values.pop("candidate_rows")
 
-    print("\n--- MANDATORY GOLD QUALITY CHECKS ---")
-    print(f"Selected pharmacy rows: {selected_rows:,}")
-    print(f"Gold candidate rows: {candidate_rows:,}")
+    LOGGER.info("--- MANDATORY GOLD QUALITY CHECKS ---")
+    LOGGER.info("Selected pharmacy rows: %s", format(selected_rows, ","))
+    LOGGER.info("Gold candidate rows: %s", format(candidate_rows, ","))
 
     row_count_ok = selected_rows > 0 and candidate_rows == selected_rows
     failures = []
 
     for check_name, violations in values.items():
         status = "PASS" if violations == 0 else "FAIL"
-        print(f"{status}: {check_name} = {violations}")
+        LOGGER.log(
+            logging.INFO if violations == 0 else logging.ERROR,
+            "%s: %s = %s",
+            status,
+            check_name,
+            violations,
+        )
 
         if violations != 0:
             failures.append(check_name)
@@ -165,7 +174,7 @@ def validate_gold_candidates(
     if failures:
         raise ValueError("Gold quality checks failed: " + ", ".join(failures))
 
-    print("All mandatory Gold quality checks passed.")
+    LOGGER.info("All mandatory Gold quality checks passed.")
 
 
 # The six published business columns deliberately exclude ingestion metadata.
@@ -211,7 +220,7 @@ def latest_history(spark: SparkSession, table_name: str):
 def read_pinned_delta(spark: SparkSession, table_name: str) -> DataFrame:
     """Pin a Delta version so validation and MERGE use the same source data."""
     version = int(latest_history(spark, table_name).version)
-    print(f"Reading pinned Delta version: {table_name} @ {version}")
+    LOGGER.info("Reading pinned Delta version: %s @ %s", table_name, version)
     return spark.sql(f"SELECT * FROM {table_name} VERSION AS OF {version}")
 
 
@@ -259,12 +268,12 @@ def validate_silver_inputs(
         or reference_metrics.violations != 0
     ):
         raise ValueError(f"Incomplete or incompatible Silver addresses: {reference_metrics}")
-    print("\n--- SILVER SNAPSHOT COMPLETENESS ---")
-    print(f"PASS: pharmacy batch {pharmacy_batch}")
-    print(f"PASS: reference batch {reference_batch}")
-    print(f"PASS: selected pharmacy records: {pharmacy_metrics.selected_rows:,}")
-    print(f"PASS: distinct prepared pharmacy rows: {pharmacy_metrics.rows:,}")
-    print(f"PASS: eligible reference records: {reference_metrics.rows:,}")
+    LOGGER.info("--- SILVER SNAPSHOT COMPLETENESS ---")
+    LOGGER.info("PASS: pharmacy batch %s", pharmacy_batch)
+    LOGGER.info("PASS: reference batch %s", reference_batch)
+    LOGGER.info("PASS: selected pharmacy records: %s", format(pharmacy_metrics.selected_rows, ","))
+    LOGGER.info("PASS: distinct prepared pharmacy rows: %s", format(pharmacy_metrics.rows, ","))
+    LOGGER.info("PASS: eligible reference records: %s", format(reference_metrics.rows, ","))
 
 
 def assert_same_rows(left: DataFrame, right: DataFrame, label: str) -> None:
@@ -273,7 +282,7 @@ def assert_same_rows(left: DataFrame, right: DataFrame, label: str) -> None:
         raise ValueError(f"Schema mismatch for {label}")
     if left.exceptAll(right).limit(1).count() or right.exceptAll(left).limit(1).count():
         raise ValueError(f"Data mismatch for {label}")
-    print(f"PASS: {label}")
+    LOGGER.info("PASS: %s", label)
 
 
 def validate_target_keys(target: DataFrame) -> int:
@@ -372,7 +381,7 @@ def set_publication_marker(
         raise ValueError("Unexpected publication marker value")
     assignments = ", ".join(f"'{key}' = '{value}'" for key, value in properties.items())
     spark.sql(f"ALTER TABLE {table_name} SET TBLPROPERTIES ({assignments})").collect()
-    print(f"Publication marker: {status} | {properties[CUTOFF]}")
+    LOGGER.info("Publication marker: %s | %s", status, properties[CUTOFF])
 
 
 def publish_delivery_sites(
@@ -397,7 +406,7 @@ def publish_delivery_sites(
         spark.sql(
             f"CREATE TABLE {table_name} ({columns}) USING DELTA TBLPROPERTIES ('{STATE}' = 'EMPTY')"
         ).collect()
-        print(f"Created empty target: {table_name}")
+        LOGGER.info("Created empty target: %s", table_name)
 
     target = spark.table(table_name)
     target_rows = validate_target_keys(target)
@@ -415,9 +424,9 @@ def publish_delivery_sites(
     expected_rows = config.pharmacies.expected_prepared_rows
     if counts["inserted"] + counts["updated"] + counts["unchanged"] != expected_rows:
         raise ValueError("Planned source counts do not reconcile")
-    print("\n--- GOLD MERGE CHANGE COUNTS ---")
+    LOGGER.info("--- GOLD MERGE CHANGE COUNTS ---")
     for action, count in counts.items():
-        print(f"{action.upper()}: {count:,}")
+        LOGGER.info("%s: %s", action.upper(), format(count, ","))
 
     # An independently validated candidate is already registered as gold_candidates.
     # The separate PENDING marker deliberately precedes business data changes.
@@ -439,8 +448,8 @@ def publish_delivery_sites(
             raise ValueError("Could not verify exactly one committed MERGE transaction")
         history = merge_history[0]
         metrics = history.operationMetrics or {}
-        print(f"Committed Delta MERGE version: {history.version}")
-        print(f"Delta operation metrics: {metrics}")
+        LOGGER.info("Committed Delta MERGE version: %s", history.version)
+        LOGGER.info("Delta operation metrics: %s", metrics)
         for action, key in (
             ("inserted", "numTargetRowsInserted"),
             ("updated", "numTargetRowsUpdated"),
@@ -449,7 +458,7 @@ def publish_delivery_sites(
             if key not in metrics or int(metrics[key]) != counts[action]:
                 raise ValueError(f"Delta MERGE {action} metric does not match the preflight count")
     else:
-        print("No business changes; skipped MERGE to avoid an unnecessary write.")
+        LOGGER.info("No business changes; skipped MERGE to avoid an unnecessary write.")
 
     published = spark.table(table_name)
     if validate_target_keys(published) != expected_rows:
@@ -457,8 +466,8 @@ def publish_delivery_sites(
     assert_same_rows(published, result, "published Gold equals the complete candidate")
     if needs_changes or not already_published:
         set_publication_marker(spark, table_name, "PUBLISHED", config)
-    print(f"Final Gold rows: {expected_rows:,}")
-    print("Gold publication completed successfully.")
+    LOGGER.info("Final Gold rows: %s", format(expected_rows, ","))
+    LOGGER.info("Gold publication completed successfully.")
 
 
 def main() -> None:
@@ -471,15 +480,33 @@ def main() -> None:
     args = parser.parse_args()
 
     sys.path.insert(0, str(args.project_root / "src"))
+
+    from delivery_pipeline.utils.exceptions import DataQualityError
+    from delivery_pipeline.utils.logger import configure_logging
+
+    configure_logging()
+
+    try:
+        run_reconciliation(args)
+    except (ValueError, FileNotFoundError) as exc:
+        LOGGER.error("Gold reconciliation failed: %s", exc)
+        raise DataQualityError(str(exc)) from exc
+    except Exception as exc:
+        LOGGER.error("Unexpected Gold reconciliation failure: %s", exc)
+        raise
+
+
+def run_reconciliation(args: argparse.Namespace) -> None:
+    """Execute the verified Gold reconciliation and optional publication."""
     from delivery_pipeline.bronze import ADDRESS_COLUMNS, PHARMACY_COLUMNS, read_verified_batch
     from delivery_pipeline.config import DEFAULT_CUTOFF, load_config
     from delivery_pipeline.silver import prepare_pharmacies, select_valid_pharmacies
 
     config = load_config(args.project_root, args.snapshot_cutoff or DEFAULT_CUTOFF, args.mode)
-    print(f"Execution mode: {config.mode}")
+    LOGGER.info("Execution mode: %s", config.mode)
     spark = SparkSession.builder.getOrCreate()
-    print(f"Starting Gold reconciliation. Snapshot: {config.pharmacies.source_date}")
-    print(f"Publication enabled: {args.publish}")
+    LOGGER.info("Starting Gold reconciliation. Snapshot: %s", config.pharmacies.source_date)
+    LOGGER.info("Publication enabled: %s", args.publish)
 
     # Verify both upstream raw batches before using their prepared Silver output.
     raw_pharmacies = read_verified_batch(
@@ -507,22 +534,24 @@ def main() -> None:
     if unexpected.limit(1).count():
         raise ValueError("Unexpected pharmacy pre-match status")
     candidates = find_address_candidates(pharmacies, addresses)
-    print("\n--- MATCHING EXECUTION PLAN ---")
+    LOGGER.info("--- MATCHING EXECUTION PLAN ---")
     candidates.explain(mode="formatted")
     result = classify_delivery_sites(pharmacies, candidates)
     validate_gold_candidates(spark, pharmacies, result, args.project_root)
 
-    print("\n--- GOLD RESOLUTION COUNTS ---")
+    LOGGER.info("--- GOLD RESOLUTION COUNTS ---")
     result.groupBy("resolution").count().orderBy("resolution").show(truncate=False)
-    print("\n--- RECONCILIATION EXAMPLES ---")
+    LOGGER.info("--- RECONCILIATION EXAMPLES ---")
     result.filter(F.col("pharmacy_id").isin("336", "2676", "17744", "15335")).orderBy(
         "pharmacy_id"
     ).show(truncate=False)
     if args.publish:
         publish_delivery_sites(spark, result, config, args.project_root)
     else:
-        print("Gold matching and completeness preview completed successfully.")
-        print("No Gold table has been published. Use --publish only for an approved snapshot.")
+        LOGGER.info("Gold matching and completeness preview completed successfully.")
+        LOGGER.info(
+            "No Gold table has been published. Use --publish only for an approved snapshot."
+        )
 
 
 if __name__ == "__main__":
