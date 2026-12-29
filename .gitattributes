@@ -1,0 +1,2 @@
+data/sample/raw/*.csv -text
+data/sample/raw/*.zip -text

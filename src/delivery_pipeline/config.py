@@ -39,6 +39,10 @@ class PipelineConfig:
     reference: Source
     pharmacies: Source
 
+    def __post_init__(self) -> None:
+        if self.mode not in {"full", "sample"}:
+            raise ValueError(f"Unsupported execution mode: {self.mode}")
+
     def schema(self, layer: str) -> str:
         suffix = "" if self.mode == "full" else "_sample"
         return f"{CATALOG}.{layer}{suffix}"
@@ -127,12 +131,13 @@ def load_config(
     project_root: Path, cutoff: str = DEFAULT_CUTOFF, mode: str = "full"
 ) -> PipelineConfig:
     """Load a trusted manifest; never infer a cutoff from a download filename."""
-    if mode != "full":
-        raise ValueError("Only the full raw CSV manifest is configured in this revision.")
+    if mode not in {"full", "sample"}:
+        raise ValueError(f"Unsupported execution mode: {mode}")
     cutoff_date = date.fromisoformat(cutoff)
     if cutoff_date.isoformat() != cutoff:
         raise ValueError("Snapshot cutoff must use YYYY-MM-DD")
-    manifest_path = project_root / "resources" / "raw-input-manifest.json"
+    manifest_name = "raw-input-manifest.json" if mode == "full" else "sample-input-manifest.json"
+    manifest_path = project_root / "resources" / manifest_name
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest["mode"] != mode:
         raise ValueError("Manifest mode does not match the requested mode")

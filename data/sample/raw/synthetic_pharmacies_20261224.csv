@@ -1,0 +1,18 @@
+localizzazione;longitudine;latitudine;codice_tipologia;descrizione_tipologia;data_fine_validita;data_inizio_validita;regione;cod_regione;provincia;sigla_provincia;cod_provincia;frazione;comune;cod_comune;cap;p_iva;descrizione_farmacia;indirizzo;cod_farmacia_asl;cod_farmacia
+;;;;;-;01/01/2026;;;;;;;;001276;;;SYNTHETIC TEST FIXTURE;  Via  Roma, 13  ;;TEST001
+;;;;;-;01/01/2026;;;;;;;;027019;;;SYNTHETIC TEST FIXTURE;Piazza Aurora, 25/B;;TEST002
+;;;;;-;01/01/2026;;;;;;;;015146;;;SYNTHETIC TEST FIXTURE;Via Airolo, 36;;TEST003
+;;;;;-;01/01/2026;;;;;;;;001276;;;SYNTHETIC TEST FIXTURE;Via Speciale, 9;;TEST004
+;;;;;-;01/01/2026;;;;;;;;001276;;;SYNTHETIC TEST FIXTURE;Via Ignoto, 2;;TEST005
+;;;;;-;01/01/2026;;;;;;;;001276;;;SYNTHETIC TEST FIXTURE;-;;TEST006
+;;;;;-;01/01/2026;;;;;;;;001276;;;SYNTHETIC TEST FIXTURE;Via Morena, 162-164;;TEST007
+;;;;;-;01/01/2026;;;;;;;;001276;;;SYNTHETIC TEST FIXTURE;Via Conflitto, 338;;TEST008
+;;;;;-;01/01/2026;;;;;;;;001276;;;SYNTHETIC TEST FIXTURE;Via Città, 007a;;TEST009
+;;;;;23/12/2026;01/01/2026;;;;;;;;001276;;;SYNTHETIC TEST FIXTURE;Via Vecchia, 5;;TEST010
+;;;;;-;01/12/2026;;;;;;;;001276;;;SYNTHETIC TEST FIXTURE;Via Metrica, 5;;TEST011
+;;;;;30/11/2026;01/01/2026;;;;;;;;001276;;;SYNTHETIC TEST FIXTURE;Via Roma, 13;;TEST090
+;;;;;-;25/12/2026;;;;;;;;001276;;;SYNTHETIC TEST FIXTURE;Via Roma, 13;;TEST091
+;;;;;-;24/12/2026;;;;;;;;001276;;;SYNTHETIC TEST FIXTURE;Via Conflitto, 319;;TEST008
+;;;;;-;24/12/2026;;;;;;;;001276;;;SYNTHETIC TEST FIXTURE;Via Nuova, 1;;TEST012
+;;;;;24/12/2026;24/12/2026;;;;;;;;001276;;;SYNTHETIC TEST FIXTURE;Via Nuova, 2;;TEST013
+;;;;;-;24/12/2026;;;;;;;;001276;;;SYNTHETIC TEST FIXTURE;Via Nuova, 3;;TEST014

@@ -57,8 +57,31 @@ class ConfigTests(unittest.TestCase):
             load_config(PROJECT_ROOT, "1900-01-01")
 
     def test_sample_cannot_write_full(self):
-        with self.assertRaises(ValueError):
-            load_config(PROJECT_ROOT, "2026-12-24", "sample")
+        root = Path(__file__).resolve().parents[1]
+
+        full = load_config(root, "2026-12-24", "full")
+        sample = load_config(root, "2026-12-24", "sample")
+
+        self.assertNotEqual(
+            full.bronze_addresses,
+            sample.bronze_addresses,
+        )
+        self.assertNotEqual(
+            full.bronze_pharmacies,
+            sample.bronze_pharmacies,
+        )
+        self.assertNotEqual(
+            full.silver_addresses,
+            sample.silver_addresses,
+        )
+        self.assertNotEqual(
+            full.silver_pharmacies,
+            sample.silver_pharmacies,
+        )
+        self.assertEqual(
+            sample.gold_delivery_sites,
+            "italian_delivery.gold_sample.delivery_sites",
+        )
 
     def test_invalid_manifest_rejected(self):
         manifest = json.loads((PROJECT_ROOT / "resources/raw-input-manifest.json").read_text())

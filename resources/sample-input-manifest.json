@@ -1,0 +1,32 @@
+{
+  "mode": "sample",
+  "description": "Synthetic test fixtures; not official historical records.",
+  "reference": {
+    "filename": "synthetic_addresses.zip",
+    "size_bytes": 452,
+    "sha256": "b1e94a91f54866f7e627aaec6407ecb0c962568d10a66c7d4500b423398aa627",
+    "expected_rows": 13,
+    "expected_prepared_rows": 10,
+    "source_date": "2026-12-01",
+    "archive_member": "SYNTHETIC_ADDRESSES.csv",
+    "uncompressed_bytes": 789
+  },
+  "snapshots": {
+    "2026-12-01": {
+      "filename": "synthetic_pharmacies_20261201.csv",
+      "size_bytes": 1348,
+      "sha256": "9ae7a596aa22a91e8340b82573a55499345907e860dae3731286101de1db3674",
+      "expected_rows": 13,
+      "expected_prepared_rows": 11,
+      "expected_selected_rows": 11
+    },
+    "2026-12-24": {
+      "filename": "synthetic_pharmacies_20261224.csv",
+      "size_bytes": 1679,
+      "sha256": "a61471722d189d605eeb838717524fbce6e943efedbbd8665e2d1ed7afac3cda",
+      "expected_rows": 17,
+      "expected_prepared_rows": 13,
+      "expected_selected_rows": 14
+    }
+  }
+}

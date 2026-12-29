@@ -261,7 +261,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Prepare a verified Silver snapshot.")
     parser.add_argument("--project-root", required=True, type=Path)
     parser.add_argument("--snapshot-cutoff")
-    parser.add_argument("--mode", choices=["full"], default="full")
+    parser.add_argument("--mode", choices=["full", "sample"], default="full")
     parser.add_argument("--migrate-legacy", action="store_true")
     args = parser.parse_args()
 
@@ -274,6 +274,7 @@ def main() -> None:
     from delivery_pipeline.config import DEFAULT_CUTOFF, load_config
 
     config = load_config(args.project_root, args.snapshot_cutoff or DEFAULT_CUTOFF, args.mode)
+    print(f"Execution mode: {config.mode}")
     spark = SparkSession.builder.getOrCreate()
     cutoff = config.pharmacies.source_date
     pharmacy_batch = config.pharmacies.batch_id
