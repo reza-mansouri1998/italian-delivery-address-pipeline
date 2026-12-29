@@ -377,7 +377,7 @@ def write_verified_batch(
         # Only allowed for the exact old raw schema after explicit operator approval.
         writer.mode("overwrite").option("overwriteSchema", True).saveAsTable(table_name)
     elif action == "create":
-        writer.mode("errorifexists").saveAsTable(table_name)
+        writer.mode("error").saveAsTable(table_name)
     elif action == "append":
         writer.mode("append").saveAsTable(table_name)
     else:
