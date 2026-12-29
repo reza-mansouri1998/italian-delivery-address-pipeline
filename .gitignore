@@ -1,7 +1,6 @@
 # Python
 __pycache__/
 *.py[cod]
-data/
 
 # Virtual environments
 venv/
@@ -39,11 +38,17 @@ metastore_db/
 *.parquet
 *.csv
 *.zip
+
 /data/*
 !/data/README.md
+
+# Synthetic sample documentation and fixtures
 !/data/sample/
 /data/sample/*
-!/data/sample/addresses.parquet
-!/data/sample/locations_20261201.parquet
-!/data/sample/locations_20261224.parquet
-!/data/sample/input_manifest.json
+!/data/sample/README.md
+
+!/data/sample/raw/
+/data/sample/raw/*
+!/data/sample/raw/synthetic_addresses.zip
+!/data/sample/raw/synthetic_pharmacies_20261201.csv
+!/data/sample/raw/synthetic_pharmacies_20261224.csv
