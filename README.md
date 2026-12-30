@@ -185,72 +185,72 @@ Never publish an older snapshot over a newer one. Only use Gold as an approved c
 
 ```text
 italian-delivery-address-pipeline/
-├── .github/                                  # Automatic code checks
-│   └── workflows/                            # Workflow definitions
-│       └── ci.yml                             # CI steps
-├── data/                                     # Full data, samples and documentation
-│   ├── README.md                             # Sources, licences and upload guide
-│   ├── bronze/                               # Full official datasets (ignored by Git)
-│   │   └── raw/                              # Original downloaded files
-│   │       ├── FRM_FARMA_5_20261202.csv       # First pharmacy snapshot
-│   │       ├── FRM_FARMA_5_20261228.csv       # Second pharmacy snapshot
-│   │       └── indirizzarioItalia.zip         # National address register
-│   └── sample/                               # Small artificial datasets
-│       ├── README.md                         # Sample explanation
-│       └── raw/                              # Original sample inputs
-│           ├── synthetic_addresses.zip       # Sample address register
+├── .github/                                       # Automatic code checks
+│   └── workflows/                                 # Workflow definitions
+│       └── ci.yml                                 # CI steps
+├── data/                                          # Full data, samples and documentation
+│   ├── README.md                                  # Sources, licences and upload guide
+│   ├── bronze/                                    # Full official datasets (ignored by Git)
+│   │   └── raw/                                   # Original downloaded files
+│   │       ├── FRM_FARMA_5_20261202.csv           # First pharmacy snapshot
+│   │       ├── FRM_FARMA_5_20261228.csv           # Second pharmacy snapshot
+│   │       └── indirizzarioItalia.zip             # National address register
+│   └── sample/                                    # Small artificial datasets
+│       ├── README.md                              # Sample explanation
+│       └── raw/                                   # Original sample inputs
+│           ├── synthetic_addresses.zip            # Sample address register
 │           ├── synthetic_pharmacies_20261201.csv  # First pharmacy snapshot
 │           └── synthetic_pharmacies_20261224.csv  # Second pharmacy snapshot
-├── docs/                                     # Project notes and screenshots
-│   ├── architecture.png                      # Data architecture
-│   ├── ci-validation.md                      # GitHub Actions tests
-│   ├── dashboards/                           # Databricks dashboard exports
-│   │   ├── Italian_20Delivery_20Address_20-_20Pipeline_20Quality_20and_20Reconciliation.lvdash.json  # Import file
-│   │   ├── pipeline-dashboard.pdf            # Full dashboard
-│   │   ├── Screenshot 2026-12-30 200039.png    # Match results
-│   │   ├── Screenshot 2026-12-30 200057.png    # Data quality
-│   │   └── Screenshot 2026-12-30 200109.png    # Engineering and reliability
-│   ├── databricks/                           # Job screenshots
-│   │   ├── job-tasks.png                     # Task dependencies
-│   │   └── job-runs.png                      # Job run history
-│   ├── engineering-journey.md                # How the project evolved
-│   ├── performance.md                        # Spark execution and timings
-│   └── reliability.md                        # Failure and recovery checks
-├── resources/                                # Configuration
-│   ├── pipeline_job.json                     # Databricks job setup
-│   ├── raw-input-manifest.json               # Expected full input files
-│   └── sample-input-manifest.json            # Expected sample files
-├── sql/                                      # SQL queries
-│   ├── merge_delivery_sites.sql              # Update the Gold table
-│   └── quality_checks.sql                    # Validate the results
-├── src/                                      # Pipeline source code
-│   └── delivery_pipeline/                    # Python package
-│       ├── __init__.py                       # Python package
-│       ├── bronze.py                         # Load and verify raw data
-│       ├── config.py                         # Settings and batch selection
-│       ├── silver.py                         # Prepare and clean data
-│       ├── gold.py                           # Match, validate and publish
-│       └── utils/                            # Shared helpers
-│           ├── __init__.py                   # Python package
-│           ├── exceptions.py                 # Pipeline error types
-│           └── logger.py                     # Logging
-├── tests/                                    # Automated tests
-│   ├── conftest.py                           # Shared Spark test setup
-│   ├── test_batch_bronze_inputs.py           # File and archive validation
-│   ├── test_batch_config.py                  # Snapshot and batch settings
-│   ├── test_bronze.py                        # Bronze input checks
-│   ├── test_gold.py                          # Gold quality rules
-│   ├── test_gold_publication.py              # Publication safeguards
-│   ├── test_sample_mode.py                   # Sample/full separation
-│   ├── test_sample_reconciliation.py         # Sample matching results
-│   ├── test_schema_evolution.py              # Allowed schema changes
-│   ├── test_silver.py                        # Address preparation rules
-│   └── test_stage_observability.py           # Logging and error handling
-├── .gitattributes                            # Git file handling
-├── .gitignore                                # Files kept out of Git
-├── LICENSE                                   # Project code licence
-├── pyproject.toml                            # Python dependencies and tools
-└── README.md                                 # Project overview
+├── docs/                                          # Project notes and screenshots
+│   ├── architecture.png                           # Data architecture
+│   ├── ci-validation.md                           # GitHub Actions tests
+│   ├── dashboards/                                # Databricks dashboard exports
+│   │   ├── dashboard_design.json                  # Import file
+│   │   ├── pipeline-dashboard.pdf                 # Full dashboard
+│   │   ├── Screenshot 2026-12-30 200039.png       # Match results
+│   │   ├── Screenshot 2026-12-30 200057.png       # Data quality
+│   │   └── Screenshot 2026-12-30 200109.png       # Engineering and reliability
+│   ├── databricks/                                # Job screenshots
+│   │   ├── job-tasks.png                          # Task dependencies
+│   │   └── job-runs.png                           # Job run history
+│   ├── engineering-journey.md                     # How the project evolved
+│   ├── performance.md                             # Spark execution and timings
+│   └── reliability.md                             # Failure and recovery checks
+├── resources/                                     # Configuration
+│   ├── pipeline_job.json                          # Databricks job setup
+│   ├── raw-input-manifest.json                    # Expected full input files
+│   └── sample-input-manifest.json                 # Expected sample files
+├── sql/                                           # SQL queries
+│   ├── merge_delivery_sites.sql                   # Update the Gold table
+│   └── quality_checks.sql                         # Validate the results
+├── src/                                           # Pipeline source code
+│   └── delivery_pipeline/                         # Python package
+│       ├── __init__.py                            # Python package
+│       ├── bronze.py                              # Load and verify raw data
+│       ├── config.py                              # Settings and batch selection
+│       ├── silver.py                              # Prepare and clean data
+│       ├── gold.py                                # Match, validate and publish
+│       └── utils/                                 # Shared helpers
+│           ├── __init__.py                        # Python package
+│           ├── exceptions.py                      # Pipeline error types
+│           └── logger.py                          # Logging
+├── tests/                                         # Automated tests
+│   ├── conftest.py                                # Shared Spark test setup
+│   ├── test_batch_bronze_inputs.py                # File and archive validation
+│   ├── test_batch_config.py                       # Snapshot and batch settings
+│   ├── test_bronze.py                             # Bronze input checks
+│   ├── test_gold.py                               # Gold quality rules
+│   ├── test_gold_publication.py                   # Publication safeguards
+│   ├── test_sample_mode.py                        # Sample/full separation
+│   ├── test_sample_reconciliation.py              # Sample matching results
+│   ├── test_schema_evolution.py                   # Allowed schema changes
+│   ├── test_silver.py                             # Address preparation rules
+│   └── test_stage_observability.py                # Logging and error handling
+├── .gitattributes                                 # Git file handling
+├── .gitignore                                     # Files kept out of Git
+├── LICENSE                                        # Project code licence
+├── pyproject.toml                                 # Python dependencies and tools
+└── README.md                                      # Project overview
 ```
 
 </details>
