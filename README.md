@@ -50,19 +50,7 @@ GitHub Actions checks the code automatically. It does not deploy to or start Dat
 
 ## How the pipeline works
 
-```mermaid
-flowchart LR
-    A["ANNCSU ZIP + pharmacy CSVs"] --> B["Bronze<br/>Load and verify"]
-    B --> C["Silver<br/>Clean and prepare"]
-    C --> D["Gold<br/>Match and publish"]
-    D --> E["Dashboard"]
-
-    style B fill:#F5E3CF,stroke:#A66A34,color:#473019
-    style C fill:#E3EDF4,stroke:#738C9F,color:#263F50
-    style D fill:#FFF0C2,stroke:#A97C16,color:#503A0E
-```
-
-[View the detailed architecture](docs/architecture.png)
+![Bronze, Silver and Gold architecture](docs/architecture.png)
 
 | Stage | What happens |
 | --- | --- |
