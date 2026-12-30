@@ -1,0 +1,1713 @@
+{
+  "datasets": [
+    {
+      "name": "reconciliation_kpis",
+      "displayName": "Gold | Current reconciliation KPIs",
+      "queryLines": [
+        "SELECT COUNT(*) AS total_pharmacies,\n",
+        "       COUNT(CASE WHEN resolution = 'UNIQUE_MATCH' THEN 1 END) AS unique_matches,\n",
+        "       COUNT(*) - COUNT(CASE WHEN resolution = 'UNIQUE_MATCH' THEN 1 END) AS requires_review,\n",
+        "       CAST(COUNT(CASE WHEN resolution = 'UNIQUE_MATCH' THEN 1 END) AS DOUBLE)\n",
+        "           / NULLIF(COUNT(*), 0) AS match_coverage\n",
+        "FROM italian_delivery.gold.delivery_sites"
+      ]
+    },
+    {
+      "name": "resolution_distribution",
+      "displayName": "Gold | Resolution distribution",
+      "queryLines": [
+        "SELECT CASE resolution\n",
+        "    WHEN 'NO_EXACT_MATCH' THEN 'No exact match'\n",
+        "    WHEN 'UNIQUE_MATCH' THEN 'Unique match'\n",
+        "    WHEN 'UNSUPPORTED_FORMAT' THEN 'Unsupported format'\n",
+        "    WHEN 'MISSING_ADDRESS' THEN 'Missing address'\n",
+        "    WHEN 'SPECIAL_NUMBERING' THEN 'Special numbering'\n",
+        "    WHEN 'MULTIPLE_MATCHES' THEN 'Multiple matches'\n",
+        "    WHEN 'SOURCE_CONFLICT' THEN 'Source conflict'\n",
+        "    ELSE 'Unexpected / missing status'\n",
+        "END AS outcome, COUNT(*) AS records\n",
+        "FROM italian_delivery.gold.delivery_sites\n",
+        "GROUP BY CASE resolution\n",
+        "    WHEN 'NO_EXACT_MATCH' THEN 'No exact match'\n",
+        "    WHEN 'UNIQUE_MATCH' THEN 'Unique match'\n",
+        "    WHEN 'UNSUPPORTED_FORMAT' THEN 'Unsupported format'\n",
+        "    WHEN 'MISSING_ADDRESS' THEN 'Missing address'\n",
+        "    WHEN 'SPECIAL_NUMBERING' THEN 'Special numbering'\n",
+        "    WHEN 'MULTIPLE_MATCHES' THEN 'Multiple matches'\n",
+        "    WHEN 'SOURCE_CONFLICT' THEN 'Source conflict'\n",
+        "    ELSE 'Unexpected / missing status'\n",
+        "END\n",
+        "ORDER BY records DESC"
+      ]
+    },
+    {
+      "name": "recorded_benchmark",
+      "displayName": "Recorded | December 1 preview benchmark",
+      "queryLines": [
+        "SELECT 'Bronze ingestion' AS task, CAST(49.1 AS DOUBLE) AS seconds\n",
+        "UNION ALL SELECT 'Silver transformation', CAST(34.2 AS DOUBLE)\n",
+        "UNION ALL SELECT 'Gold reconciliation', CAST(26.0 AS DOUBLE)"
+      ]
+    },
+    {
+      "name": "recorded_publication",
+      "displayName": "Recorded | Full snapshot publication and rerun",
+      "queryLines": [
+        "SELECT 'Dec 1 → Dec 24' AS scenario, 3 AS inserted, 1 AS updated,\n",
+        "       1 AS deleted, 20779 AS unchanged\n",
+        "UNION ALL SELECT 'Identical Dec 24 rerun', 0, 0, 0, 20783"
+      ]
+    },
+    {
+      "name": "recorded_recovery",
+      "displayName": "Recorded | Controlled failure and recovery",
+      "queryLines": [
+        "SELECT 'Missing source file (sample)' AS scenario, 'Bronze rejected the missing input; prior Gold preserved.' AS observed_result\n",
+        "UNION ALL\n",
+        "SELECT 'Modified / incomplete input (sample)' AS scenario, 'File-size validation rejected the altered input; prior Gold preserved.' AS observed_result\n",
+        "UNION ALL\n",
+        "SELECT 'Unknown cutoff (sample)' AS scenario, 'Trusted manifest lookup failed; downstream tasks did not run.' AS observed_result\n",
+        "UNION ALL\n",
+        "SELECT 'Corrected job repair (sample)' AS scenario, 'All three tasks succeeded; valid Gold output preserved.' AS observed_result\n",
+        "UNION ALL\n",
+        "SELECT 'Older snapshot (sample)' AS scenario, 'Gold task failed; newer published data preserved.' AS observed_result\n",
+        "UNION ALL\n",
+        "SELECT 'Sample/full isolation' AS scenario, 'Full Gold Delta history stayed unchanged during sample tests.' AS observed_result"
+      ]
+    },
+    {
+      "name": "reference_counts",
+      "displayName": "Reference | Dec 1 approved batch",
+      "queryLines": [
+        "WITH raw AS (\n",
+        "    SELECT COUNT(*) AS n FROM italian_delivery.bronze.addresses_raw\n",
+        "    WHERE _batch_id = 'addresses:2026-12-01:31fa1fb59e0942b99377b140c573f2c0424e4a47a80d50984656b624302d9f54'\n",
+        "), eligible AS (\n",
+        "    SELECT COUNT(*) AS n FROM italian_delivery.silver.addresses\n",
+        "    WHERE _batch_id = 'addresses:2026-12-01:31fa1fb59e0942b99377b140c573f2c0424e4a47a80d50984656b624302d9f54' AND _reference_batch_id = 'addresses:2026-12-01:31fa1fb59e0942b99377b140c573f2c0424e4a47a80d50984656b624302d9f54'\n",
+        ")\n",
+        "SELECT raw.n AS raw_count, eligible.n AS eligible_count,\n",
+        "       CASE WHEN raw.n = 27427853\n",
+        "                 AND eligible.n = 26449399\n",
+        "            THEN CAST(eligible.n AS DOUBLE) / NULLIF(raw.n, 0)\n",
+        "       END AS eligibility_rate\n",
+        "FROM raw CROSS JOIN eligible"
+      ]
+    },
+    {
+      "name": "pharmacy_stages",
+      "displayName": "Pharmacies | Dec 24 batch and current Gold",
+      "queryLines": [
+        "WITH raw AS (\n",
+        "      SELECT COUNT(*) AS n FROM italian_delivery.bronze.pharmacies_raw\n",
+        "      WHERE _batch_id = 'pharmacies:2026-12-24:6f81cd1c69b00b34350e675397bbfcfc3102d476b85be0d66dd6396ac0092913'\n",
+        "  ), prepared AS (\n",
+        "      SELECT COUNT(*) AS n, SUM(source_record_count) AS selected_rows\n",
+        "      FROM italian_delivery.silver.pharmacies\n",
+        "      WHERE _batch_id = 'pharmacies:2026-12-24:6f81cd1c69b00b34350e675397bbfcfc3102d476b85be0d66dd6396ac0092913'\n",
+        "AND _reference_batch_id = 'addresses:2026-12-01:31fa1fb59e0942b99377b140c573f2c0424e4a47a80d50984656b624302d9f54'\n",
+        "AND snapshot_cutoff = DATE '2026-12-24'\n",
+        "  ), published AS (\n",
+        "      SELECT COUNT(*) AS n FROM italian_delivery.gold.delivery_sites\n",
+        "  )\n",
+        "  SELECT 'Bronze raw pharmacy rows' AS stage, n AS records FROM raw\n",
+        "  UNION ALL\n",
+        "  SELECT 'Selected valid source rows', selected_rows FROM prepared\n",
+        "  UNION ALL\n",
+        "  SELECT 'Silver prepared pharmacy IDs', n FROM prepared\n",
+        "  UNION ALL\n",
+        "  SELECT 'Gold current pharmacy records', n FROM published"
+      ]
+    },
+    {
+      "name": "silver_readiness",
+      "displayName": "Silver | Dec 24 approved batch",
+      "queryLines": [
+        "SELECT CASE pre_match_status\n",
+        "      WHEN 'READY_FOR_MATCH' THEN 'Ready for match'\n",
+        "      WHEN 'MISSING_ADDRESS' THEN 'Missing address'\n",
+        "      WHEN 'UNSUPPORTED_FORMAT' THEN 'Unsupported format'\n",
+        "      WHEN 'SOURCE_CONFLICT' THEN 'Source conflict'\n",
+        "      ELSE 'Unexpected / missing status'\n",
+        "  END AS status, COUNT(*) AS records\n",
+        "  FROM italian_delivery.silver.pharmacies\n",
+        "  WHERE _batch_id = 'pharmacies:2026-12-24:6f81cd1c69b00b34350e675397bbfcfc3102d476b85be0d66dd6396ac0092913'\n",
+        "AND _reference_batch_id = 'addresses:2026-12-01:31fa1fb59e0942b99377b140c573f2c0424e4a47a80d50984656b624302d9f54'\n",
+        "AND snapshot_cutoff = DATE '2026-12-24'\n",
+        "  GROUP BY CASE pre_match_status\n",
+        "      WHEN 'READY_FOR_MATCH' THEN 'Ready for match'\n",
+        "      WHEN 'MISSING_ADDRESS' THEN 'Missing address'\n",
+        "      WHEN 'UNSUPPORTED_FORMAT' THEN 'Unsupported format'\n",
+        "      WHEN 'SOURCE_CONFLICT' THEN 'Source conflict'\n",
+        "      ELSE 'Unexpected / missing status'\n",
+        "  END\n",
+        "  ORDER BY records DESC"
+      ]
+    },
+    {
+      "name": "match_ready_yield",
+      "displayName": "Silver → Gold | Dec 24 ID-linked outcomes",
+      "queryLines": [
+        "WITH s AS (\n",
+        "      SELECT pharmacy_id, pre_match_status, source_record_count\n",
+        "      FROM italian_delivery.silver.pharmacies\n",
+        "      WHERE _batch_id = 'pharmacies:2026-12-24:6f81cd1c69b00b34350e675397bbfcfc3102d476b85be0d66dd6396ac0092913'\n",
+        "AND _reference_batch_id = 'addresses:2026-12-01:31fa1fb59e0942b99377b140c573f2c0424e4a47a80d50984656b624302d9f54'\n",
+        "AND snapshot_cutoff = DATE '2026-12-24'\n",
+        "  ), g AS (\n",
+        "      SELECT pharmacy_id, resolution FROM italian_delivery.gold.delivery_sites\n",
+        "  ), joined AS (\n",
+        "      SELECT s.pharmacy_id AS silver_id, g.pharmacy_id AS gold_id,\n",
+        "             s.pre_match_status, s.source_record_count, g.resolution\n",
+        "      FROM s FULL OUTER JOIN g ON s.pharmacy_id = g.pharmacy_id\n",
+        "  ), totals AS (\n",
+        "      SELECT COUNT(*) AS joined_rows,\n",
+        "             COUNT(silver_id) AS silver_rows,\n",
+        "             COUNT(gold_id) AS gold_rows,\n",
+        "             COUNT(DISTINCT silver_id) AS silver_ids,\n",
+        "             COUNT(DISTINCT gold_id) AS gold_ids,\n",
+        "             SUM(source_record_count) AS selected_rows,\n",
+        "             COUNT(CASE WHEN TRIM(silver_id) = '' OR TRIM(gold_id) = ''\n",
+        "                        THEN 1 END) AS blank_ids,\n",
+        "             COUNT(CASE WHEN pre_match_status = 'READY_FOR_MATCH' THEN 1 END)\n",
+        "                 AS ready_rows,\n",
+        "             COUNT(CASE WHEN pre_match_status = 'READY_FOR_MATCH'\n",
+        "                             AND resolution = 'UNIQUE_MATCH' THEN 1 END)\n",
+        "                 AS unique_ready\n",
+        "      FROM joined\n",
+        "  ), scoped AS (\n",
+        "      SELECT *,\n",
+        "          joined_rows = 20783\n",
+        "          AND silver_rows = 20783\n",
+        "          AND gold_rows = 20783\n",
+        "          AND silver_ids = 20783\n",
+        "          AND gold_ids = 20783\n",
+        "          AND selected_rows = 20784\n",
+        "          AND blank_ids = 0 AS comparable\n",
+        "      FROM totals\n",
+        "  )\n",
+        "  SELECT CASE WHEN comparable\n",
+        "              THEN CAST(unique_ready AS DOUBLE) / NULLIF(ready_rows, 0)\n",
+        "         END AS ready_match_rate,\n",
+        "         CASE WHEN comparable THEN ready_rows - unique_ready END AS ready_unresolved\n",
+        "  FROM scoped"
+      ]
+    },
+    {
+      "name": "live_contract_checks",
+      "displayName": "Read-only reconciliation contract checks",
+      "queryLines": [
+        "WITH selected_pharmacies AS (\n",
+        "        SELECT pharmacy_id, pre_match_status, source_record_count\n",
+        "        FROM italian_delivery.silver.pharmacies\n",
+        "        WHERE _batch_id = 'pharmacies:2026-12-24:6f81cd1c69b00b34350e675397bbfcfc3102d476b85be0d66dd6396ac0092913'\n",
+        "  AND _reference_batch_id = 'addresses:2026-12-01:31fa1fb59e0942b99377b140c573f2c0424e4a47a80d50984656b624302d9f54'\n",
+        "  AND snapshot_cutoff = DATE '2026-12-24'\n",
+        "    ), gold_candidates AS (\n",
+        "        SELECT pharmacy_id, municipality_code, source_address, candidate_count,\n",
+        "               resolution, access_id\n",
+        "        FROM italian_delivery.gold.delivery_sites\n",
+        "    ), expected_groups AS (\n",
+        "    SELECT\n",
+        "        pharmacy_id,\n",
+        "        COUNT(*) AS expected_count,\n",
+        "        MAX(pre_match_status) AS expected_status\n",
+        "    FROM selected_pharmacies\n",
+        "    GROUP BY pharmacy_id\n",
+        "),\n",
+        "\n",
+        "candidate_groups AS (\n",
+        "    SELECT\n",
+        "        pharmacy_id,\n",
+        "        COUNT(*) AS actual_count,\n",
+        "        MAX(resolution) AS actual_status,\n",
+        "        COUNT(CASE\n",
+        "            WHEN resolution IS NULL OR resolution NOT IN (\n",
+        "                'SOURCE_CONFLICT',\n",
+        "                'MISSING_ADDRESS',\n",
+        "                'UNSUPPORTED_FORMAT',\n",
+        "                'NO_EXACT_MATCH',\n",
+        "                'MULTIPLE_MATCHES',\n",
+        "                'SPECIAL_NUMBERING',\n",
+        "                'UNIQUE_MATCH'\n",
+        "            ) THEN 1\n",
+        "        END) AS invalid_resolutions,\n",
+        "        COUNT(CASE\n",
+        "            WHEN candidate_count IS NULL OR candidate_count < 0 THEN 1\n",
+        "        END) AS invalid_candidate_counts,\n",
+        "        COUNT(CASE\n",
+        "            WHEN (\n",
+        "                resolution IN (\n",
+        "                    'SOURCE_CONFLICT',\n",
+        "                    'MISSING_ADDRESS',\n",
+        "                    'UNSUPPORTED_FORMAT',\n",
+        "                    'NO_EXACT_MATCH'\n",
+        "                ) AND candidate_count != 0\n",
+        "            ) OR (\n",
+        "                resolution IN ('UNIQUE_MATCH', 'SPECIAL_NUMBERING')\n",
+        "                AND candidate_count != 1\n",
+        "            ) OR (\n",
+        "                resolution = 'MULTIPLE_MATCHES' AND candidate_count <= 1\n",
+        "            ) THEN 1\n",
+        "        END) AS inconsistent_candidate_counts,\n",
+        "        COUNT(CASE\n",
+        "            WHEN (\n",
+        "                resolution = 'UNIQUE_MATCH' AND access_id IS NULL\n",
+        "            ) OR (\n",
+        "                resolution != 'UNIQUE_MATCH' AND access_id IS NOT NULL\n",
+        "            ) THEN 1\n",
+        "        END) AS invalid_access_ids,\n",
+        "        COUNT(CASE\n",
+        "            WHEN resolution = 'SOURCE_CONFLICT' AND (\n",
+        "                municipality_code IS NOT NULL OR source_address IS NOT NULL\n",
+        "            ) THEN 1\n",
+        "        END) AS inconsistent_conflict_records\n",
+        "    FROM gold_candidates\n",
+        "    GROUP BY pharmacy_id\n",
+        ")\n",
+        ",\n",
+        "    metrics AS (\n",
+        "        SELECT\n",
+        "    COALESCE(SUM(e.expected_count), 0) AS selected_rows,\n",
+        "    COALESCE(SUM(c.actual_count), 0) AS candidate_rows,\n",
+        "    COUNT(CASE\n",
+        "        WHEN e.expected_count IS NOT NULL AND (\n",
+        "            e.pharmacy_id IS NULL OR TRIM(e.pharmacy_id) = ''\n",
+        "        ) THEN 1\n",
+        "    END) AS invalid_selected_ids,\n",
+        "    COUNT(CASE\n",
+        "        WHEN c.actual_count IS NOT NULL AND (\n",
+        "            c.pharmacy_id IS NULL OR TRIM(c.pharmacy_id) = ''\n",
+        "        ) THEN 1\n",
+        "    END) AS invalid_candidate_ids,\n",
+        "    COUNT(CASE\n",
+        "        WHEN e.expected_count > 1 THEN 1\n",
+        "    END) AS duplicate_selected_ids,\n",
+        "    COUNT(CASE\n",
+        "        WHEN c.actual_count > 1 THEN 1\n",
+        "    END) AS duplicate_candidate_ids,\n",
+        "    COUNT(CASE\n",
+        "        WHEN e.expected_count IS NOT NULL AND c.actual_count IS NULL THEN 1\n",
+        "    END) AS missing_pharmacy_ids,\n",
+        "    COUNT(CASE\n",
+        "        WHEN e.expected_count IS NULL AND c.actual_count IS NOT NULL THEN 1\n",
+        "    END) AS unexpected_pharmacy_ids,\n",
+        "    COALESCE(SUM(c.invalid_resolutions), 0) AS invalid_resolutions,\n",
+        "    COALESCE(SUM(c.invalid_candidate_counts), 0) AS invalid_candidate_counts,\n",
+        "    COALESCE(SUM(c.inconsistent_candidate_counts), 0)\n",
+        "        AS inconsistent_candidate_counts,\n",
+        "    COALESCE(SUM(c.invalid_access_ids), 0) AS invalid_access_ids,\n",
+        "    COALESCE(SUM(c.inconsistent_conflict_records), 0)\n",
+        "        AS inconsistent_conflict_records,\n",
+        "    COUNT(CASE\n",
+        "        WHEN\n",
+        "            e.expected_count IS NOT NULL\n",
+        "            AND c.actual_count IS NOT NULL\n",
+        "            AND (\n",
+        "                (\n",
+        "                    e.expected_status IN (\n",
+        "                        'SOURCE_CONFLICT',\n",
+        "                        'MISSING_ADDRESS',\n",
+        "                        'UNSUPPORTED_FORMAT'\n",
+        "                    )\n",
+        "                    AND c.actual_status != e.expected_status\n",
+        "                )\n",
+        "                OR (\n",
+        "                    e.expected_status = 'READY_FOR_MATCH'\n",
+        "                    AND c.actual_status IN (\n",
+        "                        'SOURCE_CONFLICT',\n",
+        "                        'MISSING_ADDRESS',\n",
+        "                        'UNSUPPORTED_FORMAT'\n",
+        "                    )\n",
+        "                )\n",
+        "            ) THEN 1\n",
+        "    END) AS inconsistent_pre_match_statuses\n",
+        "FROM expected_groups AS e\n",
+        "FULL OUTER JOIN candidate_groups AS c\n",
+        "    ON e.pharmacy_id = c.pharmacy_id\n",
+        "    ), scope AS (\n",
+        "        SELECT COUNT(*) AS pinned_rows,\n",
+        "               SUM(source_record_count) AS pinned_selected_rows\n",
+        "        FROM selected_pharmacies\n",
+        "    ), check_definitions AS (\n",
+        "        SELECT 1 AS check_order, 'Row count parity' AS check_name\n",
+        "    UNION ALL\n",
+        "    SELECT 2 AS check_order, 'Missing / unexpected pharmacy IDs' AS check_name\n",
+        "    UNION ALL\n",
+        "    SELECT 3 AS check_order, 'Null / blank pharmacy IDs' AS check_name\n",
+        "    UNION ALL\n",
+        "    SELECT 4 AS check_order, 'Duplicate pharmacy IDs' AS check_name\n",
+        "    UNION ALL\n",
+        "    SELECT 5 AS check_order, 'Resolution & pre-match status rules' AS check_name\n",
+        "    UNION ALL\n",
+        "    SELECT 6 AS check_order, 'Candidate-count rules' AS check_name\n",
+        "    UNION ALL\n",
+        "    SELECT 7 AS check_order, 'Access ID & source-conflict rules' AS check_name\n",
+        "    ), checks AS (\n",
+        "        SELECT check_order, check_name,\n",
+        "            CASE check_order\n",
+        "            WHEN 1 THEN CASE WHEN selected_rows = candidate_rows AND selected_rows > 0 THEN 0 ELSE 1 END\n",
+        "            WHEN 2 THEN missing_pharmacy_ids + unexpected_pharmacy_ids\n",
+        "            WHEN 3 THEN invalid_selected_ids + invalid_candidate_ids\n",
+        "            WHEN 4 THEN duplicate_selected_ids + duplicate_candidate_ids\n",
+        "            WHEN 5 THEN invalid_resolutions + inconsistent_pre_match_statuses\n",
+        "            WHEN 6 THEN invalid_candidate_counts + inconsistent_candidate_counts\n",
+        "            WHEN 7 THEN invalid_access_ids + inconsistent_conflict_records\n",
+        "            END AS count_violations\n",
+        "        FROM metrics CROSS JOIN check_definitions\n",
+        "    )\n",
+        "    SELECT check_name,\n",
+        "           CASE WHEN pinned_rows = 20783\n",
+        "                     AND pinned_selected_rows = 20784\n",
+        "                THEN count_violations\n",
+        "           END AS violations,\n",
+        "           CASE WHEN pinned_rows <> 20783\n",
+        "                     OR COALESCE(pinned_selected_rows, 0) <> 20784\n",
+        "                THEN 'NOT EVALUATED'\n",
+        "                WHEN count_violations = 0 THEN 'PASS'\n",
+        "                ELSE 'FAIL'\n",
+        "           END AS check_status\n",
+        "    FROM checks CROSS JOIN scope\n",
+        "    ORDER BY check_order"
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "reconciliation",
+      "displayName": "Reconciliation Overview",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1",
+      "layout": [
+        {
+          "widget": {
+            "name": "overview_header",
+            "multilineTextboxSpec": {
+              "lines": [
+                "**Italian pharmacy address reconciliation**\n",
+                "\n",
+                "Current full-data Gold table. Dec 24, 2026 snapshot was verified PUBLISHED on Dec 30; recheck publication properties after new runs."
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "total_pharmacies",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "reconciliation_kpis",
+                  "fields": [
+                    {
+                      "name": "sum(total_pharmacies)",
+                      "expression": "SUM(`total_pharmacies`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "sum(total_pharmacies)",
+                  "displayName": "Pharmacy records in Gold",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 0
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Pharmacy records in Gold"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "unique_matches",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "reconciliation_kpis",
+                  "fields": [
+                    {
+                      "name": "sum(unique_matches)",
+                      "expression": "SUM(`unique_matches`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "sum(unique_matches)",
+                  "displayName": "Unique matches",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 0
+                    }
+                  },
+                  "style": {
+                    "foreground": "#16A34A"
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Unique matches"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "requires_review",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "reconciliation_kpis",
+                  "fields": [
+                    {
+                      "name": "sum(requires_review)",
+                      "expression": "SUM(`requires_review`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "sum(requires_review)",
+                  "displayName": "Requires review",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 0
+                    }
+                  },
+                  "style": {
+                    "foreground": "#D97706"
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Requires review"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "match_coverage",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "reconciliation_kpis",
+                  "fields": [
+                    {
+                      "name": "sum(match_coverage)",
+                      "expression": "SUM(`match_coverage`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "sum(match_coverage)",
+                  "displayName": "Exact match coverage",
+                  "format": {
+                    "type": "number-percent",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Exact match coverage"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "resolution_bar",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "resolution_distribution",
+                  "fields": [
+                    {
+                      "name": "outcome",
+                      "expression": "`outcome`"
+                    },
+                    {
+                      "name": "records",
+                      "expression": "`records`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "records",
+                  "displayName": "Gold records",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 0
+                    }
+                  }
+                },
+                "y": {
+                  "fieldName": "outcome",
+                  "displayName": " ",
+                  "scale": {
+                    "type": "categorical",
+                    "sort": {
+                      "by": "custom-order",
+                      "orderedValues": [
+                        "No exact match",
+                        "Unique match",
+                        "Unsupported format",
+                        "Missing address",
+                        "Special numbering",
+                        "Multiple matches",
+                        "Source conflict",
+                        "Unexpected / missing status"
+                      ]
+                    }
+                  }
+                },
+                "label": {
+                  "show": true
+                },
+                "color": {
+                  "fieldName": "outcome",
+                  "scale": {
+                    "type": "categorical",
+                    "mappings": [
+                      {
+                        "value": "No exact match",
+                        "color": "#D97706"
+                      },
+                      {
+                        "value": "Unique match",
+                        "color": "#16A34A"
+                      },
+                      {
+                        "value": "Unsupported format",
+                        "color": "#D97706"
+                      },
+                      {
+                        "value": "Missing address",
+                        "color": "#D97706"
+                      },
+                      {
+                        "value": "Special numbering",
+                        "color": "#D97706"
+                      },
+                      {
+                        "value": "Multiple matches",
+                        "color": "#D97706"
+                      },
+                      {
+                        "value": "Source conflict",
+                        "color": "#D97706"
+                      },
+                      {
+                        "value": "Unexpected / missing status",
+                        "color": "#DC4646"
+                      }
+                    ]
+                  },
+                  "legend": {
+                    "hide": true
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Reconciliation outcomes by reason"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 8,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "resolution_note",
+            "multilineTextboxSpec": {
+              "lines": [
+                "### How to read the results\n",
+                "\n",
+                "**Unique match:** exactly one eligible official reference row, without special numbering. Only this outcome receives an access ID.\n",
+                "\n",
+                "**Requires review:** all other outcomes. No exact match, unsupported or missing address, special numbering, multiple matches and source conflicts are retained, not silently discarded.\n",
+                "\n",
+                "**Coverage is not delivery accuracy.** It is the share of Gold records with a unique match."
+              ]
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 4,
+            "width": 4,
+            "height": 6
+          }
+        }
+      ]
+    },
+    {
+      "name": "pipeline_quality",
+      "displayName": "Pipeline & Data Quality",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1",
+      "layout": [
+        {
+          "widget": {
+            "name": "pipeline_header",
+            "multilineTextboxSpec": {
+              "lines": [
+                "**From raw inputs to reconciled delivery sites**\n",
+                "\n",
+                "Bronze/Silver: trusted Dec 1 reference and Dec 24 pharmacy batches. Gold: current table. Compare layers only when Gold is PUBLISHED for the same cutoff and batches."
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "reference_raw",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "reference_counts",
+                  "fields": [
+                    {
+                      "name": "sum(raw_count)",
+                      "expression": "SUM(`raw_count`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "sum(raw_count)",
+                  "displayName": "Bronze reference addresses",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 0
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Bronze reference addresses"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "reference_eligible",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "reference_counts",
+                  "fields": [
+                    {
+                      "name": "sum(eligible_count)",
+                      "expression": "SUM(`eligible_count`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "sum(eligible_count)",
+                  "displayName": "Silver eligible addresses",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 0
+                    }
+                  },
+                  "style": {
+                    "foreground": "#3B82B6"
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Silver eligible addresses"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "reference_eligibility",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "reference_counts",
+                  "fields": [
+                    {
+                      "name": "sum(eligibility_rate)",
+                      "expression": "SUM(`eligibility_rate`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "sum(eligibility_rate)",
+                  "displayName": "Reference eligibility rate",
+                  "format": {
+                    "type": "number-percent",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Reference eligibility rate"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "pharmacy_bar",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "pharmacy_stages",
+                  "fields": [
+                    {
+                      "name": "stage",
+                      "expression": "`stage`"
+                    },
+                    {
+                      "name": "records",
+                      "expression": "`records`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "records",
+                  "displayName": "Rows / records",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 0
+                    }
+                  }
+                },
+                "y": {
+                  "fieldName": "stage",
+                  "displayName": " ",
+                  "scale": {
+                    "type": "categorical",
+                    "sort": {
+                      "by": "custom-order",
+                      "orderedValues": [
+                        "Bronze raw pharmacy rows",
+                        "Selected valid source rows",
+                        "Silver prepared pharmacy IDs",
+                        "Gold current pharmacy records"
+                      ]
+                    }
+                  }
+                },
+                "label": {
+                  "show": true
+                },
+                "color": {
+                  "fieldName": "stage",
+                  "scale": {
+                    "type": "categorical",
+                    "mappings": [
+                      {
+                        "value": "Bronze raw pharmacy rows",
+                        "color": "#A97849"
+                      },
+                      {
+                        "value": "Selected valid source rows",
+                        "color": "#74889D"
+                      },
+                      {
+                        "value": "Silver prepared pharmacy IDs",
+                        "color": "#3B82B6"
+                      },
+                      {
+                        "value": "Gold current pharmacy records",
+                        "color": "#16A34A"
+                      }
+                    ]
+                  },
+                  "legend": {
+                    "hide": true
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Pharmacy counts: source rows → pharmacy IDs"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 7,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "silver_readiness_bar",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "silver_readiness",
+                  "fields": [
+                    {
+                      "name": "status",
+                      "expression": "`status`"
+                    },
+                    {
+                      "name": "records",
+                      "expression": "`records`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "records",
+                  "displayName": "Pharmacy IDs",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 0
+                    }
+                  }
+                },
+                "y": {
+                  "fieldName": "status",
+                  "displayName": " ",
+                  "scale": {
+                    "type": "categorical",
+                    "sort": {
+                      "by": "custom-order",
+                      "orderedValues": [
+                        "Ready for match",
+                        "Unsupported format",
+                        "Missing address",
+                        "Source conflict",
+                        "Unexpected / missing status"
+                      ]
+                    }
+                  }
+                },
+                "label": {
+                  "show": true
+                },
+                "color": {
+                  "fieldName": "status",
+                  "scale": {
+                    "type": "categorical",
+                    "mappings": [
+                      {
+                        "value": "Ready for match",
+                        "color": "#3B82B6"
+                      },
+                      {
+                        "value": "Unsupported format",
+                        "color": "#D97706"
+                      },
+                      {
+                        "value": "Missing address",
+                        "color": "#D97706"
+                      },
+                      {
+                        "value": "Source conflict",
+                        "color": "#D97706"
+                      },
+                      {
+                        "value": "Unexpected / missing status",
+                        "color": "#DC4646"
+                      }
+                    ]
+                  },
+                  "legend": {
+                    "hide": true
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Silver pharmacy readiness"
+              }
+            }
+          },
+          "position": {
+            "x": 7,
+            "y": 4,
+            "width": 5,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "scope_explanation",
+            "multilineTextboxSpec": {
+              "lines": [
+                "**Why counts change:** validity selection excludes out-of-window rows; grouping can combine conflicting rows for one ID. Gold retains one record per prepared ID, including review outcomes. A zero pinned-batch count may mean Silver has been rebuilt for another snapshot. Reference eligibility is blank if expected batch counts do not match."
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 9,
+            "width": 12,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "ready_match_yield",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "match_ready_yield",
+                  "fields": [
+                    {
+                      "name": "sum(ready_match_rate)",
+                      "expression": "SUM(`ready_match_rate`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "sum(ready_match_rate)",
+                  "displayName": "Unique match rate among ready IDs",
+                  "format": {
+                    "type": "number-percent",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Unique match rate among ready IDs"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 11,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "ready_unresolved",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "match_ready_yield",
+                  "fields": [
+                    {
+                      "name": "sum(ready_unresolved)",
+                      "expression": "SUM(`ready_unresolved`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "sum(ready_unresolved)",
+                  "displayName": "Match-ready IDs still unresolved",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 0
+                    }
+                  },
+                  "style": {
+                    "foreground": "#D97706"
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Match-ready IDs still unresolved"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 11,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "bridge_explanation",
+            "multilineTextboxSpec": {
+              "lines": [
+                "**Matching conversion**\n",
+                "\n",
+                "Only match-ready Silver IDs. Values are blank if expected Silver counts or Gold ID parity fail. Verify Gold cutoff before interpreting."
+              ]
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 11,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "contract_checks",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "live_contract_checks",
+                  "fields": [
+                    {
+                      "name": "check_name",
+                      "expression": "`check_name`"
+                    },
+                    {
+                      "name": "violations",
+                      "expression": "`violations`"
+                    },
+                    {
+                      "name": "check_status",
+                      "expression": "`check_status`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "check_name",
+                    "displayName": "Validation rule"
+                  },
+                  {
+                    "fieldName": "violations",
+                    "displayName": "Violations"
+                  },
+                  {
+                    "fieldName": "check_status",
+                    "displayName": "Result"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Read-only data quality checks: current Gold vs. pinned Dec 24 Silver"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 13,
+            "width": 12,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "quality_scope",
+            "multilineTextboxSpec": {
+              "lines": [
+                "**How to interpret checks:** seven groups reuse the 12 SQL gate counters plus the row-count guard. Zero means no detected violations of those rules, not a new job or publication approval. Counts may overlap; row parity has a binary 0/1 result. NOT EVALUATED means the approved Silver counts are unavailable. Recheck Gold publication properties separately."
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 19,
+            "width": 12,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "layer_explanation",
+            "multilineTextboxSpec": {
+              "lines": [
+                "**Bronze** — File size, SHA-256, schema, batch identity and raw lineage. **Silver** — Validity filtering, civic-key normalization, conflict detection and eligible reference selection. **Gold** — Exact matching, explicit review outcomes, quality checks and guarded Delta MERGE."
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 21,
+            "width": 12,
+            "height": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "engineering",
+      "displayName": "Engineering & Reliability",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1",
+      "layout": [
+        {
+          "widget": {
+            "name": "eng_header",
+            "multilineTextboxSpec": {
+              "lines": [
+                "**Engineering validation and repeatability**\n",
+                "\n",
+                "Recorded evidence from Dec 29, 2026, not live job telemetry. Full-data preview/publication are distinct from isolated sample failure tests."
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "testing_evidence",
+            "multilineTextboxSpec": {
+              "lines": [
+                "**58 / 58 local tests passed** (30.89 s) · Ruff lint/format and SQLFluff passed · GitHub Actions #8 passed (1m 6s).\n",
+                "\n",
+                "Synthetic-data CI checks the code and tests; it does not deploy the pipeline."
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 12,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "benchmark_chart",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "recorded_benchmark",
+                  "fields": [
+                    {
+                      "name": "task",
+                      "expression": "`task`"
+                    },
+                    {
+                      "name": "seconds",
+                      "expression": "`seconds`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "seconds",
+                  "displayName": "Seconds",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 1
+                    }
+                  }
+                },
+                "y": {
+                  "fieldName": "task",
+                  "displayName": " ",
+                  "scale": {
+                    "type": "categorical",
+                    "sort": {
+                      "by": "custom-order",
+                      "orderedValues": [
+                        "Bronze ingestion",
+                        "Silver transformation",
+                        "Gold reconciliation"
+                      ]
+                    }
+                  }
+                },
+                "label": {
+                  "show": true
+                },
+                "color": {
+                  "fieldName": "task",
+                  "scale": {
+                    "type": "categorical",
+                    "mappings": [
+                      {
+                        "value": "Bronze ingestion",
+                        "color": "#A97849"
+                      },
+                      {
+                        "value": "Silver transformation",
+                        "color": "#3B82B6"
+                      },
+                      {
+                        "value": "Gold reconciliation",
+                        "color": "#16A34A"
+                      }
+                    ]
+                  },
+                  "legend": {
+                    "hide": true
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Full-data preview task duration"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 5,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "publication_history",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "recorded_publication",
+                  "fields": [
+                    {
+                      "name": "scenario",
+                      "expression": "`scenario`"
+                    },
+                    {
+                      "name": "inserted",
+                      "expression": "`inserted`"
+                    },
+                    {
+                      "name": "updated",
+                      "expression": "`updated`"
+                    },
+                    {
+                      "name": "deleted",
+                      "expression": "`deleted`"
+                    },
+                    {
+                      "name": "unchanged",
+                      "expression": "`unchanged`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "scenario",
+                    "displayName": "Snapshot transition"
+                  },
+                  {
+                    "fieldName": "inserted",
+                    "displayName": "Inserted"
+                  },
+                  {
+                    "fieldName": "updated",
+                    "displayName": "Updated"
+                  },
+                  {
+                    "fieldName": "deleted",
+                    "displayName": "Deleted"
+                  },
+                  {
+                    "fieldName": "unchanged",
+                    "displayName": "Unchanged"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Full-data Delta publication and identical rerun"
+              }
+            }
+          },
+          "position": {
+            "x": 5,
+            "y": 4,
+            "width": 7,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "publication_note",
+            "multilineTextboxSpec": {
+              "lines": [
+                "**Repeatability:** the identical Dec 24 rerun did not require a business MERGE. Verified Bronze batches were reused; Silver working tables were rebuilt. A newer published snapshot is protected against stale publication."
+              ]
+            }
+          },
+          "position": {
+            "x": 5,
+            "y": 7,
+            "width": 7,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "benchmark_scope",
+            "multilineTextboxSpec": {
+              "lines": [
+                "**Benchmark scope:** ~1m 50s for a single Dec 1 full-data preview with national Bronze already ingested and Gold publication disabled. Photon broadcast hash join, adaptive execution and filtering/pruning were observed. Not a cold-start or MERGE benchmark; no speedup claimed."
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 9,
+            "width": 12,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "silver_profile",
+            "multilineTextboxSpec": {
+              "lines": [
+                "### Silver grouping validation\n",
+                "\n",
+                "**681 ms** query · 20,781 rows read. Databricks suggested removing a grouping aggregate or adding key constraints.\n",
+                "\n",
+                "**Decision:** retain grouping to detect duplicate and conflicting pharmacy inputs."
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 11,
+            "width": 6,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "gold_profile",
+            "multilineTextboxSpec": {
+              "lines": [
+                "### Gold completeness validation\n",
+                "\n",
+                "**1,003 ms** query · 41,562 rows read. Databricks suggested removing grouping aggregates or adding key constraints.\n",
+                "\n",
+                "**Decision:** retain bidirectional exceptAll to verify row equivalence, including duplicate multiplicity."
+              ]
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 11,
+            "width": 6,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "recovery_table",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "recorded_recovery",
+                  "fields": [
+                    {
+                      "name": "scenario",
+                      "expression": "`scenario`"
+                    },
+                    {
+                      "name": "observed_result",
+                      "expression": "`observed_result`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "scenario",
+                    "displayName": "Validation scenario"
+                  },
+                  {
+                    "fieldName": "observed_result",
+                    "displayName": "Observed outcome"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Controlled failure and recovery — recorded sample tests"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 14,
+            "width": 12,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "evidence_links",
+            "multilineTextboxSpec": {
+              "lines": [
+                "**Supporting evidence:** [Performance findings](https://github.com/reza-mansouri1998/italian-delivery-address-pipeline/blob/main/docs/performance.md) · [Reliability and recovery](https://github.com/reza-mansouri1998/italian-delivery-address-pipeline/blob/main/docs/reliability.md) · [CI validation](https://github.com/reza-mansouri1998/italian-delivery-address-pipeline/blob/main/docs/ci-validation.md) · [GitHub Actions](https://github.com/reza-mansouri1998/italian-delivery-address-pipeline/actions)"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 19,
+            "width": 12,
+            "height": 1
+          }
+        }
+      ]
+    }
+  ],
+  "uiSettings": {
+    "theme": {
+      "visualizationColors": [
+        "#3B82B6",
+        "#16A34A",
+        "#D97706",
+        "#DC4646",
+        "#74889D",
+        "#8B6CB3",
+        "#239E9D"
+      ],
+      "widgetHeaderAlignment": "LEFT"
+    }
+  }
+}
