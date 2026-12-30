@@ -1,94 +1,48 @@
-# Pipeline Reliability and Recovery
+# Reliability and recovery
 
-## Scope
+I tested whether the pipeline could handle new snapshots, repeated runs and bad inputs without silently damaging the results. Failure tests used the separate synthetic sample data.
 
-Validation uses isolated synthetic sample schemas to test failure and
-recovery without changing the last valid full output. Full snapshot
-publication and an identical rerun were also exercised using the approved
-official inputs.
+## New snapshots and repeated runs
 
-## Demonstrated replacement snapshots
+These were the observed Gold publication changes from Dec 1 to Dec 24, 2026.
 
-| Mode | First published rows | Second published rows | Inserted | Updated | Deleted | Unchanged |
+| Mode | First Gold rows | Second Gold rows | Inserted | Updated | Deleted | Unchanged |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Full | 20,781 | 20,783 | 3 | 1 | 1 | 20,779 |
 | Sample | 11 | 13 | 3 | 1 | 1 | 9 |
 
-The transition is from cutoff 2026-12-01 to 2026-12-24. Business changes
-were verified with Delta MERGE operation metrics and final output checks.
+I checked the Delta MERGE operation metrics and the final table contents.
 
-Repeating the second full snapshot kept 20,783 rows unchanged; repeating
-the second sample snapshot kept 13 rows unchanged. In these repetitions,
-the existing verified Bronze batches were skipped and Gold logged that
-no business changes required MERGE. Silver working tables were rebuilt.
+Repeating Dec 24 left all 20,783 full records and all 13 sample records unchanged. Bronze reused the verified batches, Silver was rebuilt, and Gold skipped the unnecessary MERGE.
 
-## Controlled failure and recovery
+## Failure and recovery tests
 
-The following outcomes were observed during implementation on Databricks.
-
-| Scenario | Observed behavior |
+| Test on sample data | What happened |
 | --- | --- |
-| Missing sample pharmacy input | Bronze rejected the missing file. The previously published sample Gold table remained unchanged. Restoring the original input allowed a successful rerun. |
-| Incomplete sample replacement input | File size validation detected a modified CSV before Bronze publication. The previous sample Gold version was preserved. Restoring the original bytes allowed recovery. |
-| Invalid requested cutoff (`sample`, 2026-12-25) | Bronze rejected the missing trusted manifest with a `DataIngestionError`. The retry also failed; Silver and Gold were marked upstream failed and did not execute. |
-| Corrected job repair | The same failed job run was repaired with the approved 2026-12-24 cutoff. All three tasks succeeded, and the existing valid Gold output remained unchanged. |
-| Older snapshot publication | An older sample publication attempt failed at Gold after Bronze and Silver completed. The newer Gold publication was preserved, and reprocessing December 24 restored the intended working snapshot. |
-| Sample isolation | Sample test executions did not alter the full published Gold table; its Delta history remained unchanged during those tests. |
+| Missing input file | Bronze failed. The previous Gold result stayed unchanged. |
+| Modified or incomplete CSV | The file-size check rejected it. The previous Gold result stayed unchanged. |
+| Unsupported cutoff (Dec 25) | Bronze rejected the date. Silver and Gold did not run. |
+| Repair with the approved cutoff | All three tasks succeeded. |
+| Older snapshot publication | Gold failed, and the newer published result was preserved. |
+| Sample/full separation | The full Gold Delta history stayed unchanged during sample testing. |
 
-The stale-snapshot guard is also tested in the local test suite. The specific
-older-job exception text was not retained in the supplied cloud evidence;
-the observed failed Gold task and unchanged target support the outcome
-without requiring a stronger claim.
+I restored the original files after the input failure tests. For the older snapshot test, the failed Gold task and unchanged target were observed, but the exact error message was not saved.
 
-Malformed inputs, unexpected headers, incompatible types and approved
-optional-column evolution are also exercised by local tests. Do not infer
-a separate Databricks failure simulation for every local test case.
+Other input and schema problems are covered by local tests.
 
-## Publication safeguards
+## How Gold protects the results
 
-Gold reads pinned Silver Delta versions; verifies upstream Bronze batches,
-Silver metadata and expected counts; and re-derives the small pharmacy
-selection from Bronze for comparison. The actual SQL quality gate checks
-the identifier set in both directions as well as schema, consistency and
-resolution contracts.
+Before publication, Python checks that the prepared data comes from the approved inputs. It also runs [quality_checks.sql](../sql/quality_checks.sql) to check IDs, match results and candidate counts.
 
-For an approved publication:
+If the output changes, Gold runs [merge_delivery_sites.sql](../sql/merge_delivery_sites.sql) to update the Delta table. It compares the planned changes with the actual MERGE results, then checks the final contents.
 
-1. Validate the existing target schema, keys and publication state.
-2. Reject a stale cutoff or an incompatible batch for an existing cutoff.
-3. Count business inserts, updates, deletes and unchanged rows.
-4. If changes are required, set `PENDING`, execute one business MERGE,
-   and verify its Delta operation metrics.
-5. Verify published contents against the complete candidate result.
-6. Set `PUBLISHED` after verification, if required.
+- `PENDING` means publication has started but is not yet verified.
+- `PUBLISHED` means the final table has passed the publication checks.
 
-Identical, already-published reruns skip MERGE and do not rewrite the
-publication marker. If an unfinished publication remains `PENDING`, the
-same verified snapshot and batches must be retried; a different snapshot
-is refused until recovery has been completed.
+An unfinished publication must be retried with the same cutoff and input batches. Gold refuses to publish older snapshots or different batches for the same cutoff. Do not manually edit the published table or its status.
 
-These safeguards assume a single serialized writer and no out-of-band
-table edits. Publication markers and the business MERGE are separate
-Delta transactions. The pipeline does not implement a distributed
-cross-table transaction or an independent immutable audit database.
-Consumers should interpret publication status before using the table.
+The job is limited to one concurrent run. The MERGE and status changes are separate Delta transactions; the entire pipeline is not one transaction.
 
-## Operational guidance
+Use preview mode (without `--publish`) to examine a snapshot without publishing Gold. Bronze and Silver still run.
 
-- Use sample mode for destructive fault-injection exercises.
-- Preserve the original input files and trusted manifests.
-- Review exceptions in the failed Lakeflow task's output.
-- Correct the actual cause before a retry or repair.
-- Verify Gold row counts, publication properties and Delta history after
-  recovery. Do not manually alter markers or drop managed tables as a
-  routine recovery action.
-- Keep the job limited to one concurrent run and do not bypass the
-  serialized workflow with overlapping ad hoc writers.
-
-Previewing a snapshot without `--publish` still processes Bronze and
-Silver through their normal paths but does not publish Gold. Older
-snapshots may be previewed; publishing them over a newer Gold result is
-not permitted by the guard.
-
-See [performance analysis](performance.md) and
-[CI validation](ci-validation.md) for additional execution evidence.
+[Dashboard](dashboards/pipeline-dashboard.pdf) · [GitHub Actions checks](ci-validation.md)
