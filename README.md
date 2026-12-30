@@ -2,181 +2,118 @@
 
 [![Continuous Integration](https://github.com/reza-mansouri1998/italian-delivery-address-pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/reza-mansouri1998/italian-delivery-address-pipeline/actions/workflows/ci.yml)
 
-A batch data engineering project that reconciles Italian pharmacy delivery
-addresses against the national civic address register (ANNCSU). It implements a
-Medallion Lakehouse on Databricks Free Edition using PySpark, Spark SQL, Delta
-Lake, Unity Catalog and Lakeflow Jobs.
+I built this project to solve a problem that can come up in deliveries: finding the correct official address for a pharmacy in Italy.
 
-## Business problem
+Addresses from different sources are not always written in the same way. Some are missing, some have unusual house numbers, and some match more than one official address. Instead of guessing, I wanted to build a pipeline that finds exact matches and keeps uncertain cases for review.
 
-A distributor needs a reliable directory of delivery sites before preparing
-shipping labels. Pharmacy source addresses can be missing, inconsistently
-formatted, ambiguous or in conflict with other source records. This pipeline
-identifies unique exact matches to official civic addresses and retains
-unresolved sites for manual review.
-
-Rather than guessing missing address information or selecting an arbitrary
-candidate, the pipeline produces exactly one resolution record per selected
-pharmacy identifier. A unique match is evidence of an unambiguous exact
-reference match, not a guarantee of successful delivery.
-
-## Architecture
-
-![Batch ELT and Medallion Lakehouse architecture](docs/architecture.png)
-
-The three dependent Python script tasks process a complete requested pharmacy
-snapshot against a fixed national address reference. Bronze keeps source batch
-history; Silver builds the current working snapshot; Gold publishes a current
-business-ready directory using incremental Delta MERGE.
-
-### Technologies
-
-| Category | Technologies |
-| --- | --- |
-| Distributed processing | Apache Spark, PySpark, Spark SQL, Photon |
-| Lakehouse | Delta Lake, Parquet, Unity Catalog managed volumes |
-| Orchestration | Databricks Lakeflow Jobs, serverless compute |
-| Development | Python 3.12, VS Code, Git, GitHub, pyproject.toml |
-| Testing and quality | Pytest, Ruff, SQLFluff, GitHub Actions |
-
-No paid infrastructure, external orchestration service or continuous
-deployment is required for the demonstrated implementation. Execution is
-subject to Databricks Free Edition availability and quotas.
-
-### Layer responsibilities
-
-| Layer | Delta tables | Responsibilities |
-| --- | --- | --- |
-| Bronze | `addresses_raw`, `pharmacies_raw` | Verify source size, SHA-256, schema and completeness; convert raw files to staged Parquet; append verified batches with metadata and skip an existing identical batch. |
-| Silver | `addresses`, `pharmacies` | Select valid pharmacy records, preserve original addresses, normalize matching keys, identify conflicts and prepare eligible reference addresses. |
-| Gold | `delivery_sites` | Match, count candidates, classify outcomes, validate completeness and publish using a guarded, null-safe Delta MERGE. |
-
-The full schemas are `italian_delivery.bronze`, `italian_delivery.silver` and
-`italian_delivery.gold`. Sample execution uses the corresponding
-`bronze_sample`, `silver_sample` and `gold_sample` schemas, with separate
-managed landing and staging volumes.
-
-The large national ZIP is streamed in bounded chunks into Gzip, read with
-an explicit string schema in Spark and converted to Snappy Parquet before
-the verified Bronze write. Pharmacy CSV inputs are also staged as Parquet.
-
-### Exact address reconciliation
-
-1. Select pharmacy records valid on the requested cutoff (inclusive end
-   date, with `-` representing an open-ended validity period).
-2. Group by pharmacy identifier; retain a single conflict record when
-   multiple selected source rows share an identifier.
-3. Preserve the source address. Normalize ordinary spaces and case for
-   matching; preserve punctuation, accents and leading zeros.
-4. Extract the street, civic number and optional single-letter suffix.
-5. Filter the national reference to eligible numbered, non-metric addresses.
-6. Broadcast eligible pharmacy keys and join on municipality code, normalized
-   street, civic number and suffix.
-7. Count reference rows, not distinct access IDs. Left join candidate
-   counts back to the full prepared pharmacy directory.
-
-### Gold data contract
-
-The final table contains exactly six business columns.
-
-| Column | Type | Meaning |
-| --- | --- | --- |
-| `pharmacy_id` | STRING | Selected pharmacy identifier, unique in Gold |
-| `municipality_code` | STRING | Source municipality code; preserves leading zeros |
-| `source_address` | STRING | Original pharmacy address |
-| `candidate_count` | BIGINT | Number of eligible exact reference candidates |
-| `resolution` | STRING | Reconciliation outcome |
-| `access_id` | BIGINT | Official access identifier, only for a unique ordinary match |
-
-Resolution precedence:
-
-| Resolution | Meaning |
-| --- | --- |
-| `SOURCE_CONFLICT` | Multiple valid source records share the same pharmacy ID; address and municipality are not arbitrarily selected. |
-| `MISSING_ADDRESS` | Null, blank or dash address. |
-| `UNSUPPORTED_FORMAT` | Address does not match the approved parsing pattern. |
-| `NO_EXACT_MATCH` | Zero eligible exact reference candidates. |
-| `MULTIPLE_MATCHES` | More than one eligible candidate. |
-| `SPECIAL_NUMBERING` | One candidate with a nonblank special numbering specification. |
-| `UNIQUE_MATCH` | Exactly one ordinary candidate with an official access ID. |
+The project was developed in VS Code and run on Databricks Free Edition. I used Python, PySpark, Spark SQL, Parquet, Delta Lake, Unity Catalog, Lakeflow Jobs and GitHub Actions.
 
 ## Datasets
 
-| Source | Snapshot / cutoff | Raw records |
+I used two public Italian data sources:
+
+- **[ANNCSU — national address register](https://www.anncsu.gov.it/it/consultazione-dellarchivio/open-data/index.html):** the official reference from Agenzia delle Entrate and ISTAT. It contains municipality codes, street names, civic numbers and official access IDs.
+- **[Farmacie — Ministry of Health](https://www.dati.salute.gov.it/it/dataset/farmacie/):** a directory of Italian pharmacies, including pharmacy IDs, addresses, municipality codes and validity dates.
+
+| Original input file | Reference date or pharmacy cutoff | Raw rows |
 | --- | --- | ---: |
-| ANNCSU national civic address register | 2026-12-01 | 27,427,853 |
-| Ministry of Health pharmacy directory | 2026-12-01 | 59,330 |
-| Ministry of Health pharmacy directory | 2026-12-24 | 59,472 |
+| `indirizzarioItalia.zip` | Dec 1, 2026 | 27,427,853 |
+| `FRM_FARMA_5_20261202.csv` | Dec 1, 2026 | 59,330 |
+| `FRM_FARMA_5_20261228.csv` | Dec 24, 2026 | 59,472 |
 
-The source filenames, expected row counts, file sizes and SHA-256 checksums
-are recorded in trusted JSON manifests. The pharmacy cutoff is an explicit
-business parameter, not inferred from the file's creation date.
+The same national address register is used for both pharmacy snapshots. The pharmacy cutoff tells the pipeline which records are valid on that date.
 
-Only the small, synthetic raw fixtures are committed. The full public
-datasets and generated staging files are not included in this repository.
-See [data sources and attribution](data/README.md) for precise file
-identities, licences, download guidance and volume paths.
+I kept the full datasets outside GitHub because of their size. The repository includes small, artificial datasets so that anyone can test the pipeline without downloading the full data. I also used these samples to simulate failures without touching the full results.
 
-## Verified full-dataset results
+See the [data guide](data/README.md) for source links, exact files, licences and upload instructions, and the [sample data guide](data/sample/README.md) for the test inputs.
 
-The following counts were demonstrated in Databricks using the approved
-full inputs. They describe processing and matching coverage, not measured
-delivery accuracy.
+## Project workflow
 
-| Metric | 2026-12-01 | 2026-12-24 |
-| --- | ---: | ---: |
-| Raw pharmacy records | 59,330 | 59,472 |
-| Selected valid source rows | 20,781 | 20,784 |
-| Distinct selected pharmacy IDs / Gold rows | 20,781 | 20,783 |
-| Eligible reference addresses | 26,449,399 | 26,449,399 |
-| Unique match | 8,682 | 8,684 |
-| No exact match | 8,808 | 8,807 |
-| Unsupported format | 2,937 | 2,937 |
-| Missing address | 233 | 233 |
-| Special numbering | 66 | 66 |
-| Multiple matches | 55 | 55 |
-| Source conflict | 0 | 1 |
+```mermaid
+flowchart TD
+    A["VS Code: write code and test locally"] --> B["GitHub: push code"]
+    B --> C["GitHub Actions: Ruff, SQLFluff and Pytest"]
+    C --> D{"Checks passed?"}
+    D -->|No| A
+    D -->|Yes| E["Databricks: manually sync Git folder"]
+    E --> F["Lakeflow Job: start manually"]
+    F --> G["Bronze: ingest and check inputs"]
+    I["Original ZIP and CSV files in volumes"] --> G
+    G --> H["Silver: clean and prepare addresses"]
+    H --> J["Gold: match, validate and publish"]
+    J --> K["Dashboard: view results and quality"]
+```
 
-**December 24 coverage:** 8,684 of 20,783 sites (41.78%) received a unique
-match; 12,099 require review. Unresolved sites are retained, not discarded.
+GitHub Actions checks the code automatically. It does not deploy to or start Databricks. I sync the code and start the job myself; Databricks then runs the three tasks in order.
 
-### Incremental publication and repeatability
+![The three dependent tasks in the Databricks job](docs/databricks/job-tasks.png)
 
-| Full snapshot transition | Inserted | Updated | Deleted | Unchanged |
-| --- | ---: | ---: | ---: | ---: |
-| December 1 to December 24 | 3 | 1 | 1 | 20,779 |
-| Identical December 24 rerun | 0 | 0 | 0 | 20,783 |
+## How the pipeline works
 
-Gold validates the complete identifier set in both directions, candidate
-counts, resolution values, access identifiers and row counts before
-publication. A serialized writer checks the publication marker, rejects
-stale or conflicting snapshots, executes MERGE only for business changes
-and verifies the committed operation metrics and final contents.
+![Bronze, Silver and Gold architecture](docs/architecture.png)
 
-The `PENDING` and `PUBLISHED` table properties record publication state and
-upstream batch identities. A retry of an unfinished publication must use
-the same input snapshot and batches. The marker updates and the MERGE are
-separate Delta transactions, not one transaction across the entire job.
+| Stage | What happens |
+| --- | --- |
+| **Bronze** | Checks the original files against their expected size, fingerprint (SHA-256), columns and row counts. Converts them to Parquet and stores the verified raw data. |
+| **Silver** | Selects valid pharmacy records, cleans matching fields, keeps leading zeros, identifies conflicts and prepares the official address reference. |
+| **Gold** | Matches municipality, street, civic number and suffix. Checks the results and updates the final Delta table, `delivery_sites`. |
 
-### Observed performance
+Only a single eligible exact match with ordinary numbering receives an official access ID. Every selected pharmacy ID has one result in Gold, even when it needs review.
 
-One full December 1 preview of the pipeline on serverless compute completed
-in approximately 1 minute 50 seconds (Bronze 49.1 s, Silver 34.2 s, Gold
-26.0 s). The national address Bronze batch already existed and Gold
-publication was disabled; this is not a cold-start or publication benchmark.
+Full and sample runs use separate tables and storage in Unity Catalog so that sample testing cannot overwrite the full results.
 
-The matching execution plan demonstrated a Photon broadcast hash join,
-column pruning, predicate filtering and adaptive execution. See the
-[performance analysis](docs/performance.md) for measured query profiles
-and the rationale for retaining correctness-critical aggregation.
+## Results and dashboard
 
-## Reproduce the project
+The December 24, 2026 snapshot produced these results:
 
-### 1. Local development and tests (Windows PowerShell)
+| Metric | Result |
+| --- | ---: |
+| Official address rows eligible for matching | 26,449,399 |
+| Pharmacy records in Gold | 20,783 |
+| Unique exact matches | 8,684 |
+| Records requiring review | 12,099 |
+| Unique match coverage | 41.78% |
 
-Use Python 3.12 and Java 21 (with Java available on PATH). The local tests
-use a small local Spark session; they do not require a Databricks account,
-credentials or full datasets.
+The coverage shows how many pharmacy records received a unique match. It is not delivery accuracy: the project does not use actual delivery outcomes.
+
+I created a three-page dashboard in Databricks to make the results and engineering work easier to follow without reading the code.
+
+**Reconciliation Overview** — how many pharmacy addresses were matched and why the others need review.
+
+![Reconciliation Overview dashboard](docs/dashboards/Screenshot%202026-12-30%20200039.png)
+
+**Pipeline & Data Quality** — how record counts change across layers, how many pharmacies are ready for matching, and the results of seven grouped quality checks.
+
+![Pipeline and Data Quality dashboard](docs/dashboards/Screenshot%202026-12-30%20200057.png)
+
+**Engineering & Reliability** — recorded job durations, updates between snapshots, repeated runs, failure recovery tests and GitHub Actions results.
+
+![Engineering and Reliability dashboard](docs/dashboards/Screenshot%202026-12-30%20200109.png)
+
+[View the complete dashboard (PDF)](docs/dashboards/pipeline-dashboard.pdf) | [Databricks dashboard file (JSON)](docs/dashboards/Italian_20Delivery_20Address_20-_20Pipeline_20Quality_20and_20Reconciliation.lvdash.json)
+
+These screenshots show the results recorded in December 2026. The imported dashboard reads current Gold data and compares it with the selected December batches; its engineering test results are historical, not live job statistics.
+
+## What I tested
+
+My goal was not just to make the job run once, but to check how it behaves when something goes wrong.
+
+- Missing or modified input files and unsupported dates were rejected in sample runs. I corrected the inputs and successfully ran the job again.
+- The previous valid output was preserved during those failure tests. Sample runs did not change the full Gold table.
+- Moving from December 1 to December 24 added 3 pharmacy records, updated 1 and removed 1.
+- Repeating December 24 kept all 20,783 Gold records unchanged, without another business-data update.
+- All 58 local tests passed, and [GitHub Actions](https://github.com/reza-mansouri1998/italian-delivery-address-pipeline/actions) passed the code checks and tests.
+- I also examined the Spark execution plan. One full-data preview took about 110 seconds, with the national Bronze batch already loaded and Gold publication disabled.
+
+![Databricks job run history, including successful and failed runs](docs/databricks/job-runs.png)
+
+The details of what I learned are in [Engineering Journey](docs/engineering-journey.md). There are also separate notes on [reliability and recovery](docs/reliability.md), [performance](docs/performance.md) and [continuous integration](docs/ci-validation.md).
+
+## Try the project
+
+### Run the tests locally
+
+You need Python 3.12 and Java 21 available on your PATH. Open a terminal in VS Code (Windows PowerShell):
 
 ```powershell
 git clone https://github.com/reza-mansouri1998/italian-delivery-address-pipeline.git
@@ -191,26 +128,15 @@ sqlfluff lint sql
 python -m pytest tests -v
 ```
 
-An existing Python 3.12 Conda environment can be used instead of creating
-another virtual environment. Dependencies and tool configuration are
-declared in `pyproject.toml`. Keep the committed synthetic files byte-for-byte
-unchanged so their manifest integrity tests remain valid.
+The tests use the included synthetic data and local Spark. A Databricks account is not needed for this part. CI uses the same checks; actual Delta publication is tested separately in Databricks.
 
-The test suite includes input contract checks, controlled schema evolution,
-isolated sample reconciliation, Gold quality-gate rejection cases,
-publication guards, change-count classification and exception reporting.
-Local tests exercise Spark transformations and SQL but do not perform
-managed Delta publication. That behavior was verified separately on
-Databricks.
+### Run in Databricks
 
-### 2. Prepare Databricks
+<details>
+<summary>Databricks setup and sample run</summary>
 
-Use a Databricks Free Edition workspace with permissions to create or use
-the required Unity Catalog objects. The catalog name is centrally defined
-in `src/delivery_pipeline/config.py`.
-
-For a fresh workspace, create the catalog, schemas and volumes once using
-a permitted SQL compute environment:
+1. Sync the repository to a Databricks Git folder.
+2. Create the Unity Catalog objects below, using SQL compute and the required permissions.
 
 ```sql
 CREATE CATALOG IF NOT EXISTS italian_delivery;
@@ -229,161 +155,107 @@ CREATE VOLUME IF NOT EXISTS italian_delivery.bronze_sample.landing;
 CREATE VOLUME IF NOT EXISTS italian_delivery.bronze_sample.staging;
 ```
 
-Create the `raw/sample` directory under the sample landing volume and upload
-the three files from `data/sample/raw/` without opening or rewriting them.
-For full execution, create `raw/full` under the full landing volume and
-upload the exact original inputs listed in the [data guide](data/README.md).
-The pipeline creates its Delta tables and batch-specific staging paths
-when it runs.
+3. Upload the three files from `data/sample/raw/` to `/Volumes/italian_delivery/bronze_sample/landing/raw/sample/`. Use the original files without rewriting them.
+4. Set up a serverless job using [pipeline_job.json](resources/pipeline_job.json) as a reference. Replace the workspace path placeholder with your own Git folder path. Use the three task dependencies, shared parameters and environment in the file. Keep maximum concurrent runs at one.
+5. In a fresh sample environment, publish `mode=sample` with `snapshot_cutoff=2026-12-01`, then `2026-12-24`, then repeat December 24. The expected published outputs are 11 and 13 pharmacy records. The repeated run should leave all 13 unchanged.
 
-### 3. Configure the Lakeflow job
+The job reference includes the Gold task flag `--publish`. Remove it to preview without publishing Gold, and restore it only when ready to publish.
 
-Synchronize the GitHub project to a Databricks Git folder. Keep the
-repository structure intact; the Python scripts locate imports, manifests
-and SQL relative to the explicit project root.
-
-Use [resources/pipeline_job.json](resources/pipeline_job.json) as a
-sanitized reference for configuring one job with three Python script tasks:
-
-| Task | Script | Dependency |
-| --- | --- | --- |
-| `bronze_ingestion` | `src/delivery_pipeline/bronze.py` | None |
-| `silver_transformation` | `src/delivery_pipeline/silver.py` | Bronze succeeds |
-| `gold_reconciliation` | `src/delivery_pipeline/gold.py` | Silver succeeds |
-
-Replace the workspace path placeholder in the reference with your own
-actual Git folder path (including the project root and script paths).
-Configure the workspace's managed serverless Python environment; the
-demonstrated job used environment version 6. Do not separately install
-local PySpark into the managed Spark environment.
-
-Set maximum concurrent runs to one, enable queuing and configure shared
-job parameters:
-
-| Parameter | Default |
-| --- | --- |
-| `mode` | `sample` |
-| `snapshot_cutoff` | `2026-12-24` |
-
-For each Python script, use the JSON array of task parameters shown in
-the job reference, passing `--project-root`, `--snapshot-cutoff` and
-`--mode`. The latter two receive the corresponding shared job parameter.
-The job is manually triggered; CI does not deploy or launch it.
-
-### 4. Run and validate
-
-For a fresh isolated sample environment, first run `sample` with
-`2026-12-01`, then with `2026-12-24`, and repeat the latter. The expected
-published sample sizes are 11 and 13 rows respectively. An identical
-rerun must not add Bronze records or change Gold business data.
-
-**Publication is explicit:** Gold previews when `--publish` is absent.
-The exported job includes `--publish` on its Gold task. Before a preview,
-remove that flag from the Gold task parameters; enabling full mode alone
-does not disable publication. Restore the flag only after approving the
-snapshot for publication.
-
-Full mode follows the same sequence with the full manifests and isolated
-full tables, if the original files are available and verified. Do not
-attempt to republish December 1 over an already published December 24
-snapshot. For an existing environment, use the current approved cutoff
-or preview the older snapshot without publishing it.
-
-Inspect the result, status marker and transaction history after a published
-sample run:
+After publication, check the sample results:
 
 ```sql
 SELECT resolution, COUNT(*) AS records
 FROM italian_delivery.gold_sample.delivery_sites
-GROUP BY resolution
-ORDER BY resolution;
+GROUP BY resolution;
 
 SHOW TBLPROPERTIES italian_delivery.gold_sample.delivery_sites;
-
 DESCRIBE HISTORY italian_delivery.gold_sample.delivery_sites;
 ```
 
-For full output, replace `gold_sample` with `gold`. Use the publication
-status and cutoff properties when interpreting the current table. Do not
-treat an unfinished (`PENDING`) table as an approved current directory.
+For full mode, follow the [data guide](data/README.md) and upload the approved original files to the full landing volume. Full mode uses the corresponding schemas without the `_sample` suffix. The exact historical files may no longer be available from the source websites.
 
-The job assumes one serialized writer per mode. Do not manually modify
-its managed tables or launch overlapping jobs/script runs against them.
+Never publish an older snapshot over a newer one. Only use Gold as an approved current result when its publication status is `PUBLISHED`. Do not run overlapping writers.
 
-## Reliability and continuous integration
+</details>
 
-- Verified Bronze batches are not appended twice.
-- Invalid or incomplete inputs fail before Gold publication.
-- Silver and Gold reject incomplete or incompatible snapshots.
-- Gold uses identifier and resolution checks and refuses stale publication.
-- Failed upstream tasks block dependent tasks in the Lakeflow job.
-- Identical Gold reruns avoid unnecessary MERGE operations.
-- Ruff, SQLFluff and Pytest run on pushes and pull requests to main.
+## Project structure
 
-See [reliability validation](docs/reliability.md) and
-[continuous integration](docs/ci-validation.md) for demonstrated failure
-and recovery scenarios. The workflow history is available in
-[GitHub Actions](https://github.com/reza-mansouri1998/italian-delivery-address-pipeline/actions).
-
-## Repository structure
+<details open>
+<summary>Folders and files</summary>
 
 ```text
-.
-├── .github/workflows/ci.yml
-├── data/
-│   ├── README.md
-│   └── sample/                  # Small synthetic raw inputs
-├── docs/                        # Architecture, reliability and performance
-├── resources/
-│   ├── pipeline_job.json
-│   ├── raw-input-manifest.json
-│   └── sample-input-manifest.json
-├── sql/
-│   ├── merge_delivery_sites.sql
-│   └── quality_checks.sql
-├── src/delivery_pipeline/
-│   ├── bronze.py
-│   ├── config.py
-│   ├── silver.py
-│   ├── gold.py
-│   └── utils/
-├── tests/
-├── pyproject.toml
-├── LICENSE
-└── README.md
+italian-delivery-address-pipeline/
+├── .github/                                  # Automatic code checks
+│   └── workflows/                            # Workflow definitions
+│       └── ci.yml                             # CI steps
+├── data/                                     # Data documentation and samples
+│   ├── README.md                             # Sources, licences and upload guide
+│   └── sample/                               # Small artificial datasets
+│       ├── README.md                         # Sample explanation
+│       └── raw/                              # Original sample inputs
+│           ├── synthetic_addresses.zip       # Sample address register
+│           ├── synthetic_pharmacies_20261201.csv  # First pharmacy snapshot
+│           └── synthetic_pharmacies_20261224.csv  # Second pharmacy snapshot
+├── docs/                                     # Project notes and screenshots
+│   ├── architecture.png                      # Data architecture
+│   ├── ci-validation.md                      # GitHub Actions tests
+│   ├── dashboards/                           # Databricks dashboard exports
+│   │   ├── Italian_20Delivery_20Address_20-_20Pipeline_20Quality_20and_20Reconciliation.lvdash.json  # Import file
+│   │   ├── pipeline-dashboard.pdf            # Full dashboard
+│   │   ├── Screenshot 2026-12-30 200039.png    # Match results
+│   │   ├── Screenshot 2026-12-30 200057.png    # Data quality
+│   │   └── Screenshot 2026-12-30 200109.png    # Engineering and reliability
+│   ├── databricks/                           # Job screenshots
+│   │   ├── job-tasks.png                     # Task dependencies
+│   │   └── job-runs.png                      # Job run history
+│   ├── engineering-journey.md                # How the project evolved
+│   ├── performance.md                        # Spark execution and timings
+│   └── reliability.md                        # Failure and recovery checks
+├── resources/                                # Configuration
+│   ├── pipeline_job.json                     # Databricks job setup
+│   ├── raw-input-manifest.json               # Expected full input files
+│   └── sample-input-manifest.json            # Expected sample files
+├── sql/                                      # SQL queries
+│   ├── merge_delivery_sites.sql              # Update the Gold table
+│   └── quality_checks.sql                    # Validate the results
+├── src/                                      # Pipeline source code
+│   └── delivery_pipeline/                    # Python package
+│       ├── __init__.py                       # Python package
+│       ├── bronze.py                         # Load and verify raw data
+│       ├── config.py                         # Settings and batch selection
+│       ├── silver.py                         # Prepare and clean data
+│       ├── gold.py                           # Match, validate and publish
+│       └── utils/                            # Shared helpers
+│           ├── __init__.py                   # Python package
+│           ├── exceptions.py                 # Pipeline error types
+│           └── logger.py                     # Logging
+├── tests/                                    # Automated tests
+│   ├── conftest.py                           # Shared Spark test setup
+│   ├── test_batch_bronze_inputs.py           # File and archive validation
+│   ├── test_batch_config.py                  # Snapshot and batch settings
+│   ├── test_bronze.py                        # Bronze input checks
+│   ├── test_gold.py                          # Gold quality rules
+│   ├── test_gold_publication.py              # Publication safeguards
+│   ├── test_sample_mode.py                   # Sample/full separation
+│   ├── test_sample_reconciliation.py         # Sample matching results
+│   ├── test_schema_evolution.py              # Allowed schema changes
+│   ├── test_silver.py                        # Address preparation rules
+│   └── test_stage_observability.py           # Logging and error handling
+├── .gitattributes                            # Git file handling
+├── .gitignore                                # Files kept out of Git
+├── LICENSE                                   # Project code licence
+├── pyproject.toml                            # Python dependencies and tools
+└── README.md                                 # Project overview
 ```
 
-## Limitations and design decisions
+</details>
 
-- Exact matching only: no fuzzy matching, geocoding, address correction,
-  abbreviation expansion or prediction.
-- A unique match is not a validated delivery outcome; unresolved sites are
-  not necessarily incorrect addresses.
-- The two snapshots are complete replacement inputs, not change data
-  capture. Incremental publication is limited to Gold business changes.
-- The fixed reference and explicit manifests restrict supported input
-  versions. Deliberate schema evolution is tested through an approved
-  optional-column input adapter; automatic Delta schema migration is
-  not enabled.
-- Trusted size and SHA-256 checks protect the approved files. Explicit schema
-  and counts are not a general-purpose guarantee of every possible CSV
-  record-level anomaly; for example, Spark CSV parsing can pad or discard
-  fields when the number of tokens differs from the schema.
-- The pipeline assumes controlled table writers and storage. Counts and
-  metadata checks are not complete content attestations of arbitrary
-  manual modifications to managed tables.
-- Delta writes are table-level transactions. The pipeline is not a
-  cross-table atomic transaction, and the publication markers are
-  separate transactions from MERGE.
-- Full reproduction requires the exact historical source files; current
-  publisher downloads may differ. The synthetic fixtures provide a
-  reproducible local testing path without downloading full inputs.
-- The observed execution time is one preview-run measurement, not a
-  general throughput guarantee or a measured speedup.
+This is the repository layout, including the files used for testing. I left out local caches, virtual environments, generated data and the large official files, which are excluded from Git.
 
-## Licence and attribution
+## Limitations
 
-Project source code is provided under the [MIT Licence](LICENSE).
-The original datasets retain their respective third-party licences; see
-[data sources and attribution](data/README.md). Synthetic sample inputs
-are artificial fixtures, not a redistribution of official records.
+This project uses exact matching, not fuzzy matching or address guessing. An unresolved address is not necessarily wrong. A unique match is also not a guarantee of a successful delivery.
+
+I process complete source snapshots. Only the Gold publication adds, updates or deletes changed records. The pipeline is designed for one writer at a time, and only approved source versions are accepted.
+
+The code uses the [MIT licence](LICENSE). The official datasets have their own licences, listed in the [data guide](data/README.md).
