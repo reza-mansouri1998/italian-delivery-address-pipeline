@@ -50,7 +50,19 @@ GitHub Actions checks the code automatically. It does not deploy to or start Dat
 
 ## How the pipeline works
 
-![Bronze, Silver and Gold architecture](docs/architecture.png)
+```mermaid
+flowchart LR
+    A["ANNCSU ZIP + pharmacy CSVs"] --> B["Bronze<br/>Load and verify"]
+    B --> C["Silver<br/>Clean and prepare"]
+    C --> D["Gold<br/>Match and publish"]
+    D --> E["Dashboard"]
+
+    style B fill:#F5E3CF,stroke:#A66A34,color:#473019
+    style C fill:#E3EDF4,stroke:#738C9F,color:#263F50
+    style D fill:#FFF0C2,stroke:#A97C16,color:#503A0E
+```
+
+[View the detailed architecture](docs/architecture.png)
 
 | Stage | What happens |
 | --- | --- |
@@ -188,8 +200,13 @@ italian-delivery-address-pipeline/
 ├── .github/                                  # Automatic code checks
 │   └── workflows/                            # Workflow definitions
 │       └── ci.yml                             # CI steps
-├── data/                                     # Data documentation and samples
+├── data/                                     # Full data, samples and documentation
 │   ├── README.md                             # Sources, licences and upload guide
+│   ├── bronze/                               # Full official datasets (ignored by Git)
+│   │   └── raw/                              # Original downloaded files
+│   │       ├── FRM_FARMA_5_20261202.csv       # First pharmacy snapshot
+│   │       ├── FRM_FARMA_5_20261228.csv       # Second pharmacy snapshot
+│   │       └── indirizzarioItalia.zip         # National address register
 │   └── sample/                               # Small artificial datasets
 │       ├── README.md                         # Sample explanation
 │       └── raw/                              # Original sample inputs
@@ -250,7 +267,7 @@ italian-delivery-address-pipeline/
 
 </details>
 
-This is the repository layout, including the files used for testing. I left out local caches, virtual environments, generated data and the large official files, which are excluded from Git.
+This is the local project layout, including the full official datasets and sample files. The full datasets under `data/bronze/raw/` are excluded from Git because of their size. Local caches, virtual environments and generated data are not shown.
 
 ## Limitations
 
